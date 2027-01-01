@@ -1,4 +1,7 @@
 /build/
+/dist/
+/site/dist/
+/film/blood-vnc-master.mp4
 target/
 .tools/
 .blood/

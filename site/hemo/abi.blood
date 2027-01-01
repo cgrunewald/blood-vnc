@@ -1,0 +1,27 @@
+/// Exports for site/hemo.js. The rest of this folder is Anomaly's rig.
+namespace bl_req
+
+pub fn root() -> u8 { 0 }
+
+@export("hemo_new")
+pub fn abi_hemo_new(seed: u32) -> u64 { std.hot.box_new_shared(HemoRig.new(seed)) }
+
+/// Moves her on by `dt` seconds. Returns how many numbers `hemo_commands` has.
+@export("hemo_step")
+pub fn abi_hemo_step(h: u64, dt: f32, dx: f32, dy: f32, hovering: i32, near: f32) -> u32 {
+    std.hot.with_box_mut<HemoRig, u32>(h) { mut r => r.step(dt, dx, dy, hovering, near, 0i32).to_u32() }
+}
+
+@export("hemo_commands")
+pub fn abi_hemo_commands(h: u64, mut out: [f32]) {
+    std.hot.with_box_mut<HemoRig, ()>(h) { mut r => for i in 0..std.num.min(out.len(), r.cmd_len) { out[i] = r.cmd_buf[i] } }
+}
+
+@export("hemo_tap")
+pub fn abi_hemo_tap(h: u64) { std.hot.with_box_mut<HemoRig, ()>(h) { mut r => { let _ = r.tap(0.0 / 0.0) } } }
+
+@export("hemo_speak")
+pub fn abi_hemo_speak(h: u64, amp: f32, bright: f32, active: i32) { std.hot.with_box_mut<HemoRig, ()>(h) { mut r => r.speak(amp, bright, active) } }
+
+@export("hemo_idol")
+pub fn abi_hemo_idol(h: u64, active: i32, beat: f32, energy: f32) { std.hot.with_box_mut<HemoRig, ()>(h) { mut r => r.set_idol(active, beat, energy) } }

@@ -1,5 +1,9 @@
 # blood-vnc
 
+[![Hemo-chan jumps for joy beside the name blood-vnc. Your other computer, in any window.](site/film.png)](https://cgrunewald.github.io/blood-vnc/)
+
+[**Try it in your browser**](https://cgrunewald.github.io/blood-vnc/) · [Watch the film](https://cgrunewald.github.io/blood-vnc/#film) · [Speed](#speed) · [Build](#build)
+
 A VNC client library written in Blood, made from the protocol's specifications alone. One core serves four hosts:
 
 | Use it from | How | Where |
@@ -82,6 +86,22 @@ Decoding recorded 1920x1080 sessions, compared by elapsed time (`bench/results/R
 - **LibVNCClient 0.9.15, native:** 1.8 times as fast on average. It uses one thread: blood-vnc is 2 to 3.6 times as fast where its threads help (JPEG, and large Tight and ZRLE updates), for 1.3 to 2 times the CPU time. On raw data, and on ZRLE with small updates, the two are level.
 - **TigerVNC 1.16.2, native:** 1.9 times as fast on average with a little over half the CPU time. On JPEG video the two are level, and blood-vnc uses 1.8 times the CPU time.
 
+## The website and the film
+
+[The website](https://cgrunewald.github.io/blood-vnc/) runs blood-vnc live: a small VNC server in the page (`site/server.js`) sends it a desktop where Hemo-chan, Blood's mascot, lives (`site/desktop.js`). She is drawn by Anomaly's own rig, in Blood (`site/hemo`).
+
+The film is written in Blood with [Bloodshot](https://github.com/anomalyco/bloodshot). Its windows are blood-vnc itself, recorded: in Chromium, and as `bvnc` in a real kitty. Beside them Hemo-chan is drawn directly. The recording is taken one picture at a time, so it shows what is drawn and not how fast; speed is in the figures, which are the averages above.
+
+```sh
+scripts/build-site.sh              # the website, to site/dist; --publish puts it online
+film/make.sh BLOODSHOT_CHECKOUT    # the film; its first lines say what it needs
+scripts/publish-npm.sh 0.1.0       # the npm package, to dist/npm, tried in a new app; --publish puts it on npm
+```
+
 ## Clean room
 
 `clean-room/POLICY.md` lists the sources that were allowed and who could see what.
+
+## Licence
+
+MIT. Hemo-chan and the typefaces belong to others: see `THIRD-PARTY-NOTICES.md`.

@@ -1,0 +1,388 @@
+/// blood-vnc. A computer is asleep somewhere, and Hemo-chan lives in it. 120 beats a minute, measured numbers.
+/// Stage coordinates: 960 x 540 points. Every shot starts on a beat, and so does its sound.
+namespace bloodshot.blood_vnc
+
+// ── What the film claims: averages of bench/results, as in the README. ──
+priv const TIMES: [f32; 3] = [2.8, 1.9, 1.8]
+priv const CLAIMS: [str; 3] = ["2.8×", "1.9×", "1.8×"]
+/// In two parts, because the typeface pulls a V too close to the letter before it.
+priv const RIVALS: [(str, str); 3] = [("as fast as no", "VNC"), ("as fast as Tiger", "VNC"), ("as fast as Lib", "VNCClient")]
+
+priv const BOLD: u8 = 16u8
+priv const MONO: u8 = 17u8
+priv const SOFT: u8 = 18u8
+priv const CREAM: ui.Color = ui.Color.srgb(255u8, 243u8, 236u8, 1.0)
+priv const PINK: ui.Color = ui.Color.srgb(255u8, 147u8, 174u8, 1.0)
+priv const CORAL: ui.Color = ui.Color.srgb(240u8, 98u8, 94u8, 1.0)
+priv const LILAC: ui.Color = ui.Color.srgb(196u8, 172u8, 220u8, 1.0)
+priv const DUSK: ui.Color = ui.Color.srgb(112u8, 88u8, 150u8, 1.0)
+priv const NIGHT: ui.Color = ui.Color.srgb(20u8, 15u8, 36u8, 1.0)
+
+// Shots, in beats of half a second. The same numbers are in ../shots/shots.js, which plays the pictures.
+priv const B_SLEEP: u64 = 0
+priv const B_TITLE: u64 = 10
+priv const B_BROWSER: u64 = 18
+priv const B_TERMINAL: u64 = 28
+priv const B_CODE: u64 = 36
+priv const B_NUMBERS: u64 = 45
+priv const B_CLEAN: u64 = 60
+priv const B_END: u64 = 68
+priv const B_STOP: u64 = 80
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+priv fn at(beat: f32) -> f32 { beat * 0.5 }
+priv fn ns(beat: f32) -> u64 { (at(beat) * 1.0e9).to_u64() }
+priv fn fade(c: ui.Color, a: f32) -> ui.Color { bloodshot.with_alpha(c, c.a * ui.clamp01(a)) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn go(e: bloodshot.Ease, now: f32, start: f32, dur: f32) -> f32 {
+    bloodshot.ease_at(e, ui.clamp01((now - start) / dur))
+}
+priv fn arrive(now: f32, start: f32, dur: f32) -> f32 { go(bloodshot.Ease.snap(), now, start, dur) }
+
+/// How a whole shot sits in the frame. Shots leave by a push through the picture.
+@derive(Copy)
+priv struct Cam { s: f32, a: f32 }
+
+priv fn Cam.lay(c: Cam) -> bloodshot.gpu.LayerTransform {
+    bloodshot.gpu.LayerTransform { sx: c.s, sy: c.s, anchor_x: 480.0, anchor_y: 270.0, opacity: c.a }
+}
+
+/// In from slightly far away at `from`, slow drift, and out through the lens at `to` (beats).
+priv fn shot_cam(now: f32, from: u64, to: u64) -> Cam {
+    let t0 = at(from.to_f32())
+    let t1 = at(to.to_f32())
+    let come = arrive(now, t0, 0.7)
+    let leave = go(bloodshot.Ease.exit(), now, t1 - 0.26, 0.26)
+    Cam {
+        s: mix(0.9, 1.0, come) * (1.0 + 1.3 * leave)
+        a: ui.clamp01((now - t0) / 0.10) * (1.0 - bloodshot.smoother(leave))
+    }
+}
+
+priv fn open(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, cam: Cam) {
+    stage.layer_begin(v, cam.lay())
+    // The picture is wider than what is read, and may leave the frame.
+    stage.bleed_begin(v)
+}
+
+priv fn close(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) {
+    stage.bleed_end(v)
+    stage.layer_end(v)
+}
+
+pub struct Film {
+    /// The desktops, the windows and Hemo-chan, recorded by ../shots/record.mjs on the film's own clock.
+    pub shots: bloodshot.VideoPlate
+    pub bold: bloodshot.FaceTable
+    pub soft: bloodshot.FaceTable
+    pub mono: bloodshot.FaceTable
+}
+
+@derive(Copy)
+priv struct Line { x: f32, y: f32, size: f32, ink: ui.Color, start: f32, stop: f32, face: u8 = BOLD }
+
+priv fn Film.width(film: Film, text: str, l: Line) -> f32 {
+    if l.face == BOLD { film.bold.advance(text, l.size) } else { film.soft.advance(text, l.size) }
+}
+
+/// A line centred on `x`.
+priv fn Film.middle(film: Film, text: str, l: Line) -> Line { Line { x: l.x - film.width(text, l) * 0.5, ..l } }
+
+/// One line that rises through a slit at `start` and leaves upwards at `stop`.
+priv fn word(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, key: str, text: str, l: Line, now: f32) {
+    let up = arrive(now, l.start, 0.46)
+    let off = go(bloodshot.Ease.exit(), now, l.stop - 0.22, 0.22)
+    if now < l.start || off >= 1.0 { return }
+    let h = l.size * 1.3
+    let y = l.y + (1.0 - up) * h - off * h
+    let w = film.width(text, l)
+    let seen = ui.clamp01((now - l.start) / 0.09) * bloodshot.smoother((l.stop - now) / 0.14)
+    open(mut stage, v, cam)
+    bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { x: l.x, y, size_pt: l.size, face: l.face, ink: fade(l.ink, seen), loose: 1.0 })
+    stage.bleed_end(v)
+    // In the layer's own pixels, two to a point. Letters such as p reach below the line.
+    stage.layer_effect(bloodshot.gpu.LayerEffect.mask(bloodshot.gpu.Mask {
+        shape: .RoundedBox
+        center_x_px: (l.x + w * 0.5) * 2.0, center_y_px: (l.y + h * 0.5) * 2.0
+        half_width_px: w + 60.0, half_height_px: h * 1.02, feather_px: 5.0
+    }))
+    stage.layer_end(v)
+}
+
+/// The recording fills the frame.
+priv fn show(film: Film, v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, now: f32) {
+    open(mut stage, v, cam)
+    // When the picture of a frame starts, and a millisecond more to be sure of it.
+    let picture = (now * 60.0 + 0.5).floor().to_u64() * 1_000_000_000u64 / 60u64 + 1_000_000u64
+    stage.video(film.shots, picture, ui.Rect.new(0.0, 0.0, 960.0, 540.0), 1.0)
+    close(mut stage, v)
+}
+
+// ── 1. Somewhere ─────────────────────────────────────────────────────────────────────────────────
+priv fn sleep(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_SLEEP, B_TITLE)
+    show(film, v, mut stage, cam, now)
+    let a = Line { x: 480.0, y: 476.0, size: 34.0, ink: CREAM, start: at(0.6), stop: at(3.9), face: SOFT }
+    word(film, mut v, mut stage, cam, "s1", "Somewhere, a computer is asleep.", film.middle("Somewhere, a computer is asleep.", a), now)
+    let b = Line { ink: PINK, start: at(3.9), stop: at(9.3), face: BOLD, ..a }
+    word(film, mut v, mut stage, cam, "s2", "Go and wake it.", film.middle("Go and wake it.", b), now)
+}
+
+// ── 2. The name ──────────────────────────────────────────────────────────────────────────────────
+priv fn title(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_TITLE, B_BROWSER)
+    show(film, v, mut stage, cam, now)
+    let b = B_TITLE.to_f32()
+    let stop = at(99.0)
+    word(film, mut v, mut stage, cam, "t1", "blood-vnc", Line { x: 420.0, y: 158.0, size: 104.0, ink: CREAM, start: at(b), stop }, now)
+    word(film, mut v, mut stage, cam, "t2", "Your other computer,", Line { x: 426.0, y: 294.0, size: 36.0, ink: PINK, start: at(b + 2.0), stop, face: SOFT }, now)
+    word(film, mut v, mut stage, cam, "t3", "in any window.", Line { x: 426.0, y: 338.0, size: 36.0, ink: PINK, start: at(b + 2.5), stop, face: SOFT }, now)
+}
+
+// ── 3 and 4. Where it runs ───────────────────────────────────────────────────────────────────────
+priv struct Place { from: u64, to: u64, x: f32, name: str, size: f32, one: str, two: str }
+
+priv fn place(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, p: Place, now: f32) {
+    let cam = shot_cam(now, p.from, p.to)
+    show(film, v, mut stage, cam, now)
+    let b = p.from.to_f32()
+    let stop = at(99.0)
+    word(film, mut v, mut stage, cam, "p1", "In a", Line { x: p.x, y: 164.0, size: p.size, ink: CREAM, start: at(b + 0.5), stop }, now)
+    word(film, mut v, mut stage, cam, "p2", p.name, Line { x: p.x, y: 164.0 + p.size * 1.06, size: p.size, ink: CREAM, start: at(b + 1.0), stop }, now)
+    word(film, mut v, mut stage, cam, "p3", p.one, Line { x: p.x + 2.0, y: 312.0, size: 23.0, ink: PINK, start: at(b + 2.0), stop, face: SOFT }, now)
+    word(film, mut v, mut stage, cam, "p4", p.two, Line { x: p.x + 2.0, y: 342.0, size: 23.0, ink: PINK, start: at(b + 2.5), stop, face: SOFT }, now)
+}
+
+// ── 5. Code ──────────────────────────────────────────────────────────────────────────────────────
+priv fn code(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_CODE, B_NUMBERS)
+    show(film, v, mut stage, cam, now)
+    let b = B_CODE.to_f32()
+    let a = Line { x: 255.0, y: 454.0, size: 50.0, ink: CREAM, start: at(b + 0.5), stop: at(99.0) }
+    word(film, mut v, mut stage, cam, "c1", "In Rust.", film.middle("In Rust.", a), now)
+    let c = Line { x: 705.0, start: at(b + 2.5), ..a }
+    word(film, mut v, mut stage, cam, "c2", "In Blood.", film.middle("In Blood.", c), now)
+}
+
+// ── 6. Numbers ───────────────────────────────────────────────────────────────────────────────────
+priv fn numbers(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_NUMBERS, B_CLEAN)
+    show(film, v, mut stage, cam, now)
+    let b = B_NUMBERS.to_f32()
+    let stop = at(99.0)
+    for i in 0..3 {
+        let start = at(b + 2.0 + i.to_f32() * 4.0)
+        let y = 42.0 + i.to_f32() * 148.0
+        word(film, mut v, mut stage, cam, "n_c$i", CLAIMS[i], Line { x: 56.0, y, size: 88.0, ink: CORAL, start, stop }, now)
+        let who = Line { x: 266.0, y: y + 14.0, size: 29.0, ink: CREAM, start: start + 0.12, stop, face: SOFT }
+        word(film, mut v, mut stage, cam, "n_r$i", RIVALS[i].0, who, now)
+        word(film, mut v, mut stage, cam, "n_s$i", RIVALS[i].1, Line { x: who.x + film.width(RIVALS[i].0, who) + 0.6, ..who }, now)
+    }
+    open(mut stage, v, cam)
+    for i in 0..3 {
+        // Two bars on one clock: how long each takes on average.
+        let start = at(b + 2.0 + i.to_f32() * 4.0) + 0.2
+        let y = 104.0 + i.to_f32() * 148.0
+        let full: f32 = 310.0
+        let run = ui.clamp01((now - start) / 0.9)
+        let on = ui.clamp01((now - start) / 0.1)
+        if on > 0.01 {
+            let ours = std.num.min<f32>(full * run, full / TIMES[i])
+            let _ = bloodshot.draw_panel(mut v, "n_a$i", ui.Rect.new(268.0, y, std.num.max<f32>(ours, 1.0), 12.0), bloodshot.PanelSpec { radius: 6.0, fill: fade(CORAL, on) })
+            let _ = bloodshot.draw_panel(mut v, "n_b$i", ui.Rect.new(268.0, y + 18.0, std.num.max<f32>(full * run, 1.0), 12.0), bloodshot.PanelSpec { radius: 6.0, fill: fade(DUSK, on) })
+        }
+    }
+    let notes: [str; 2] = ["average time to decode 15 recorded sessions, 1920×1080", "noVNC in Chromium, the others native; shorter is better"]
+    for i in 0..2 {
+        bloodshot.draw_text(mut v, mut stage, "n_note$i", notes[i], bloodshot.TextSpec { x: 58.0, y: 484.0 + i.to_f32() * 18.0, size_pt: 12.0, face: MONO, ink: fade(LILAC, arrive(now, at(b + 1.0), 0.4)) })
+    }
+    close(mut stage, v)
+}
+
+// ── 7. Clean room ────────────────────────────────────────────────────────────────────────────────
+priv fn clean(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_CLEAN, B_END)
+    show(film, v, mut stage, cam, now)
+    let b = B_CLEAN.to_f32()
+    let stop = at(99.0)
+    word(film, mut v, mut stage, cam, "r1", "Clean room.", Line { x: 56.0, y: 150.0, size: 84.0, ink: CREAM, start: at(b), stop }, now)
+    word(film, mut v, mut stage, cam, "r2", "Written from the specifications,", Line { x: 60.0, y: 272.0, size: 29.0, ink: PINK, start: at(b + 1.0), stop, face: SOFT }, now)
+    word(film, mut v, mut stage, cam, "r3", "without seeing their code.", Line { x: 60.0, y: 310.0, size: 29.0, ink: PINK, start: at(b + 2.0), stop, face: SOFT }, now)
+}
+
+// ── 8. The name again ────────────────────────────────────────────────────────────────────────────
+priv fn ending(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let b = B_END.to_f32()
+    let out = 1.0 - bloodshot.smoother(ui.clamp01((now - at(b + 10.0)) / 0.9))
+    let cam = Cam { s: 1.0, a: out * ui.clamp01((now - at(b)) / 0.1) }
+    show(film, v, mut stage, cam, now)
+    let stop = at(199.0)
+    let name = Line { x: 480.0, y: 302.0, size: 112.0, ink: CREAM, start: at(b), stop }
+    word(film, mut v, mut stage, cam, "e1", "blood-vnc", film.middle("blood-vnc", name), now)
+    open(mut stage, v, cam)
+    let link = "cgrunewald.github.io/blood-vnc"
+    bloodshot.draw_text(mut v, mut stage, "e_link", link, bloodshot.TextSpec { x: 480.0 - film.mono.advance(link, 19.0) * 0.5, y: 446.0, size_pt: 19.0, face: MONO, ink: fade(PINK, arrive(now, at(b + 2.0), 0.5)) })
+    let made = "starring Hemo-chan, by Anomaly / the windows are blood-vnc itself, recorded / made with Bloodshot"
+    bloodshot.draw_text(mut v, mut stage, "e_made", made, bloodshot.TextSpec { x: 480.0 - film.mono.advance(made, 11.5) * 0.5, y: 484.0, size_pt: 11.5, face: MONO, ink: fade(LILAC, arrive(now, at(b + 3.0), 0.5)) })
+    close(mut stage, v)
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let now = bloodshot.secs(sample.t_ns)
+        let beat = now * 2.0
+        let root_st = v.style(ui.Style { bg: .Some(NIGHT) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if beat < B_TITLE.to_f32() { sleep(film, mut v, mut stage, now) }
+            else if beat < B_BROWSER.to_f32() { title(film, mut v, mut stage, now) }
+            else if beat < B_TERMINAL.to_f32() {
+                place(film, mut v, mut stage, Place { from: B_BROWSER, to: B_TERMINAL, x: 34.0, name: "browser.", size: 66.0, one: "WebAssembly inside,", two: "noVNC's interface" }, now)
+            }
+            else if beat < B_CODE.to_f32() {
+                place(film, mut v, mut stage, Place { from: B_TERMINAL, to: B_CODE, x: 678.0, name: "terminal.", size: 62.0, one: "real pixels, drawn", two: "by kitty's protocol" }, now)
+            }
+            else if beat < B_NUMBERS.to_f32() { code(film, mut v, mut stage, now) }
+            else if beat < B_CLEAN.to_f32() { numbers(film, mut v, mut stage, now) }
+            else if beat < B_END.to_f32() { clean(film, mut v, mut stage, now) }
+            else { ending(film, mut v, mut stage, now) }
+        }
+    }
+}
+
+// ── Sound ────────────────────────────────────────────────────────────────────────────────────────
+/// Hemo-chan's voice: a chirp for each letter, the same letter always the same note, as on blood-lang.org.
+priv fn say(mut sc: audio.Score, words: str, from: f32) {
+    let steps: [f32; 8] = [0.0, 2.0, 4.0, 7.0, 9.0, 12.0, 14.0, 16.0]
+    for i in 0..words.len() {
+        let b = words.byte(i)
+        if b == 32u8 || b == 33u8 { continue }
+        sc.chip_note(audio.ChipSpec {
+            at_ns: ns(from) + i * 58_800_000u64, dur_ns: 55_000_000u64, midi: 77.0 + steps[(b % 8u8).to_u64()], vel: 0.34
+            wave: .Triangle, decay_ms: 60.0, sustain: 0.2, glide_st: -0.7, glide_ms: 50.0, pan: 0.05
+        })
+    }
+}
+
+/// A hop: a soft note that slides up.
+priv fn hop(mut sc: audio.Score, from: f32) {
+    sc.chip_note(audio.ChipSpec { at_ns: ns(from), dur_ns: 170_000_000u64, midi: 64.0, vel: 0.36, wave: .Triangle, decay_ms: 170.0, sustain: 0.1, glide_st: 12.0, glide_ms: 130.0 })
+}
+
+priv fn sound() -> audio.Buffer {
+    let g = clock()
+    let sc = audio.Score.new(audio.Groove.straight(120.0), audio.Key.major(5u8), g.beat_ns(B_STOP))
+    sc.space(1.5, 14.0, 0.5, 0.6)
+    let kit = audio.Rack.braun_kit()
+    let sub = audio.Rack.warm_analog_sub()
+    let glass = audio.Rack.glass_fm_pluck()
+    let foley = audio.Rack.hardware_foley()
+    // Bars of four beats. A lullaby until she wakes up; the pulse starts with the name and stops under the last words.
+    sc.pluck(glass, 1u32, 2u32, "1...5...3...5...", "4...3...4...3...", 5)
+    sc.drums(kit, .Kick, 4u32, 19u32, "x.....x.x.......", "8.....5.8.......")
+    sc.drums(kit, .ClosedHat, 4u32, 19u32, "..x...x...x...xx", "..4...5...4...53")
+    sc.drums(kit, .Clap, 5u32, 19u32, "....x.......x...", "....5.......6...")
+    sc.bass(sub, 4u32, 19u32, "1~~.1.5.6~~.4.5.", "7~~.5.6.7~~.6.6.", 2, 12.0)
+    sc.pluck(glass, 4u32, 11u32, "1.3.5...6.5.3...", "6.5.6...6.5.5...", 5)
+    sc.pluck(glass, 12u32, 15u32, "5.6.8...6.5.3.5.", "6.5.7...6.5.5.5.", 5)
+    sc.pluck(glass, 16u32, 17u32, "1...5...6...5...", "6...5...6...5...", 5)
+    sc.pluck(glass, 18u32, 19u32, "1.3.5.8.6.5.3.5.", "6.5.6.7.6.5.5.5.", 5)
+    sc.pluck(glass, 20u32, 20u32, "1...5...8.......", "6...5...6.......", 5)
+    // Each shot lands softly.
+    let marks: [u64; 7] = [B_TITLE, B_BROWSER, B_TERMINAL, B_CODE, B_NUMBERS, B_CLEAN, B_END]
+    for i in 0..7 {
+        let big = i == 0 || i == 6
+        sc.boom(audio.BoomSpec { at_ns: g.beat_ns(marks[i]), midi: 29.0, vel: if big { 0.8 } else { 0.45 }, decay_ms: if big { 900.0 } else { 380.0 } })
+        sc.swell(audio.SwellCue { end_ns: g.beat_ns(marks[i]), len_ns: 420_000_000u64, gain_db: -21.0, breath: 0.9 })
+    }
+    // The click that wakes her, and what she says.
+    sc.cue_ns(foley, .FoleySwitch, ns(7.4), -4.0, 0.0, 0.0)
+    hop(mut sc, 7.6)
+    say(mut sc, "oh! hi!", 8.1)
+    hop(mut sc, B_TITLE.to_f32() + 0.3)
+    hop(mut sc, B_TITLE.to_f32() + 2.9)
+    hop(mut sc, B_BROWSER.to_f32() + 3.4)
+    for i in 0..16 {
+        sc.cue_ns(foley, .FoleyTick, ns(B_BROWSER.to_f32() + 3.6 + i.to_f32() / 6.0), -9.0, (i % 4).to_f32(), 0.25)
+    }
+    hop(mut sc, B_BROWSER.to_f32() + 6.3)
+    say(mut sc, "hello from here", B_BROWSER.to_f32() + 6.15)
+    for i in 0..14 { sc.cue_ns(foley, .FoleyTick, ns(B_TERMINAL.to_f32() + i.to_f32() * 0.1), -10.0, (i % 3).to_f32(), -0.25) }
+    hop(mut sc, B_TERMINAL.to_f32() + 3.2)
+    say(mut sc, "so cozy in here", B_TERMINAL.to_f32() + 3.1)
+    hop(mut sc, B_TERMINAL.to_f32() + 5.7)
+    hop(mut sc, B_CODE.to_f32() + 4.2)
+    for i in 0..3 {
+        let b = B_NUMBERS.to_f32() + 2.0 + i.to_f32() * 4.0
+        hop(mut sc, b)
+        sc.cue_ns(foley, .FoleyLock, ns(b + 0.4) + (900.0 / TIMES[i] * 1.0e6).to_u64(), -5.0, 5.0, 0.2)
+        sc.cue_ns(foley, .FoleyThock, ns(b + 2.2), -5.0, -2.0, 0.3)
+    }
+    say(mut sc, "promise!", B_CLEAN.to_f32() + 3.0)
+    hop(mut sc, B_END.to_f32() + 8.3)
+    sc.tail_fade(g.beat_ns(B_STOP - 3))
+    sc.bounce(audio.KitBank.empty())
+}
+
+priv fn build_scene(path: str, shots: bloodshot.VideoPlate) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let seq = bloodshot.Seq.new()
+    let marks: [u64; 8] = [B_SLEEP, B_TITLE, B_BROWSER, B_TERMINAL, B_CODE, B_NUMBERS, B_CLEAN, B_END]
+    let names: [str; 8] = ["Sleep", "Title", "Browser", "Terminal", "Code", "Numbers", "Clean", "End"]
+    let cuts: Vec<u64> = []
+    // Each shot comes in for half a second and rushes out for a quarter.
+    let whips: Vec<bloodshot.Span> = []
+    for i in 0..8 {
+        seq.seek(g.beat_ns(marks[i]))
+        let _ = seq.beat(names[i])
+        if i > 0 {
+            let t = g.beat_ns(marks[i])
+            cuts.push(t)
+            whips.push(bloodshot.Span { start_ns: t - bloodshot.ms(280), end_ns: t + bloodshot.ms(500) })
+        }
+    }
+    seq.seek(g.beat_ns(B_STOP))
+    let bold_path = "assets/fonts/fredoka-700.ttf"
+    let soft_path = "assets/fonts/fredoka-500.ttf"
+    let mono_path = "assets/fonts/ibm-plex-mono-400.ttf"
+    let ok = bloodshot.register_font_file(bold_path, BOLD) && bloodshot.register_font_file(soft_path, SOFT) && bloodshot.register_font_file(mono_path, MONO)
+    let (.Some(bold), .Some(soft), .Some(mono)) = (bloodshot.FaceTable.measure(BOLD), bloodshot.FaceTable.measure(SOFT), bloodshot.FaceTable.measure(MONO)) else {
+        fail bloodshot.Error { kind: .InvalidInput, detail: "its three fonts are missing from assets/fonts (registered: $ok)" }
+    }
+    bloodshot.write_wav_i16(path, sound())?
+    bloodshot.Scene<Film> {
+        title: "blood-vnc", duration_ns: g.beat_ns(B_STOP), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(16u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Film { shots, bold, soft, mono }
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)], cuts, whips
+        fonts: [
+            bloodshot.FontSpec { slot: BOLD, spec: bold_path }, bloodshot.FontSpec { slot: SOFT, spec: soft_path }
+            bloodshot.FontSpec { slot: MONO, spec: mono_path }
+        ]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => {
+                let source = bloodshot.VideoSource.open("target/blood_vnc_shots.mp4")?
+                defer source.close()
+                bloodshot.run_scene_cli(build_scene("target/blood_vnc.wav", source.plate())?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("blood-vnc: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

@@ -1,0 +1,6 @@
+/// Hemo-chan, Blood's mascot, as draw commands for a canvas. The rig is Anomaly's: see THIRD-PARTY-NOTICES.md.
+Package {
+    name: "bl_req"
+    src: "."
+    ffi: Ffi { symbols: ["hemo_*"] }
+}

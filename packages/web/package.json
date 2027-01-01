@@ -4,13 +4,16 @@
   "description": "A VNC client for the browser whose core is written in Blood",
   "type": "module",
   "main": "rfb.js",
+  "types": "rfb.d.ts",
+  "license": "MIT",
   "exports": {
-    ".": "./rfb.js",
+    ".": { "types": "./rfb.d.ts", "default": "./rfb.js" },
     "./bv.wasm": "./bv.wasm",
     "./jpeg-worker.js": "./jpeg-worker.js"
   },
   "files": [
     "rfb.js",
+    "rfb.d.ts",
     "jpeg-worker.js",
     "bv.wasm"
   ],
