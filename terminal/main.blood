@@ -8,7 +8,7 @@ const HELP: str = "usage: bvnc [options] HOST[:DISPLAY | ::PORT]
   --frames        edit one image in place (default in kitty)
   --inline        never hand pixels over in files, even if the terminal is on this machine
   --user NAME     the user name, where the server wants one
-The password comes from the environment variable VNC_PASSWORD. Ctrl+] leaves."
+The password comes from the environment variable VNC_PASSWORD. Press Ctrl+] to disconnect."
 
 const IMAGE: u32 = 7100
 const ASK_FILE: u32 = 7001
@@ -106,7 +106,7 @@ fn View.status(v: View, s: bv.Session, mut out: Vec<u8>) {
     let n: u64 = 0
     let room: u64 = std.num.max(v.size.cols.to_u64(), 44) - 42
     for c in name.chars() { if c >= 32 && c != 127 && !(c >= 128 && c < 160) && n < room { let _ = out.push_scalar(c); n += 1 } }
-    out.push_str("  ${s.width}x${s.height}  Ctrl+] leaves  ${v.note}\u{1b}[0m\u{1b}[K")
+    out.push_str("  ${s.width}x${s.height}  Ctrl+] to disconnect  ${v.note}\u{1b}[0m\u{1b}[K")
 }
 
 /// Reacts to what the session reported.

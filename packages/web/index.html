@@ -11,8 +11,10 @@
   #screen { min-height: 0; overflow: hidden; }
 </style>
 <form>
-  <label for="url">Server</label>
+  <label for="url">WebSocket URL</label>
   <input id="url" name="url" value="ws://localhost:6080" spellcheck="false">
+  <label for="username">Username</label>
+  <input id="username" name="username" autocomplete="off" placeholder="if required">
   <label for="password">Password</label>
   <input id="password" name="password" type="password" autocomplete="off">
   <button>Connect</button>
@@ -26,18 +28,19 @@
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     if (rfb) { rfb.disconnect(); return; }
-    const password = form.password.value;
-    rfb = new RFB(document.querySelector('#screen'), form.url.value, password ? { credentials: { password } } : {});
+    const username = form.username.value, password = form.password.value;
+    let connected = false;
+    rfb = new RFB(document.querySelector('#screen'), form.url.value, username || password ? { credentials: { username, password } } : {});
     rfb.scaleViewport = true;
     state.value = 'Connecting…';
     form.querySelector('button').textContent = 'Disconnect';
     let why = 'Not connected';
-    rfb.addEventListener('connect', () => { state.value = 'Connected'; rfb.focus(); });
+    rfb.addEventListener('connect', () => { connected = true; state.value = 'Connected'; rfb.focus(); });
     rfb.addEventListener('desktopname', (e) => { document.title = e.detail.name; });
-    rfb.addEventListener('credentialsrequired', () => { why = 'This server wants a password'; rfb.disconnect(); });
-    rfb.addEventListener('securityfailure', (e) => { why = e.detail.reason ?? 'The server refused'; });
+    rfb.addEventListener('credentialsrequired', (e) => { why = e.detail.types.includes('username') ? 'Enter a username and password' : 'Enter the VNC password'; rfb.disconnect(); });
+    rfb.addEventListener('securityfailure', (e) => { why = e.detail.reason ?? 'The server refused the connection'; });
     rfb.addEventListener('disconnect', (e) => {
-      state.value = e.detail.clean || why !== 'Not connected' ? why : 'The connection was lost';
+      state.value = e.detail.clean || why !== 'Not connected' ? why : connected ? 'Connection lost' : 'Could not connect';
       form.querySelector('button').textContent = 'Connect';
       rfb = null;
     });

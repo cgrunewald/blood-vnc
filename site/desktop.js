@@ -11,7 +11,7 @@ export class Desktop {
   static async create(options) { return new Desktop(await Hemo.create(options?.seed), options); }
 
   /** `scale` makes a sharper screen of the same things. */
-  constructor(hemo, { greeting = ['hi! i live here.', 'poke me, or type.'], scale = 1 } = {}) {
+  constructor(hemo, { greeting = ['Type something and', 'press Enter.'], scale = 1 } = {}) {
     this.hemo = hemo;
     this.scale = scale;
     this.canvas = Object.assign(document.createElement('canvas'), { width: SIZE.width * scale, height: SIZE.height * scale });
@@ -31,7 +31,7 @@ export class Desktop {
     if (!this.pointer || this.pointer.x !== x || this.pointer.y !== y) this.seen = this.now;
     this.pointer = { x, y };
     const hit = Math.hypot(x - HER.x - HER.size / 2, y - HER.y - HER.size * 0.55) < HER.size * 0.42;
-    if (buttons & 1 && !(this.buttons & 1) && hit) { this.hemo.tap(); this.seen = this.now; this.onpoke?.(); }
+    if (buttons & 1 && !(this.buttons & 1) && hit) { this.hemo.tap(); this.seen = this.now; }
     this.buttons = buttons;
   };
 
@@ -42,8 +42,8 @@ export class Desktop {
       this.lines.push(`$ ${this.typed}`); this.typed = '';
       if (t) { this.say(t.length > 26 ? `${t.slice(0, 25)}…` : t); this.hemo.tap(); }
     } else if (sym === 0xff08) this.typed = this.typed.slice(0, -1);
-    else if (sym >= 32 && sym < 127 || sym >= 160 && sym < 256) { if (this.typed.length < 30) this.typed += String.fromCharCode(sym); }
-    this.lines = this.lines.slice(-9);
+    else if (sym >= 32 && sym < 127 || sym >= 160 && sym < 256) { if (this.typed.length < 24) this.typed += String.fromCharCode(sym); }
+    this.lines = this.lines.slice(-7);
   };
 
   step(dt) {
@@ -97,8 +97,8 @@ export class Desktop {
     c.fillStyle = '#140d22'; c.beginPath(); c.roundRect(x, y, w, h, 12); c.fill();
     c.fillStyle = '#3a2148'; c.beginPath(); c.roundRect(x, y, w, 32, [12, 12, 0, 0]); c.fill();
     ['#e85a58', '#ffc46b', '#9ff0d0'].forEach((ink, i) => { c.fillStyle = ink; c.beginPath(); c.arc(x + 20 + i * 20, y + 16, 5.5, 0, 7); c.fill(); });
-    c.font = `15px ${MONO}`; c.textBaseline = 'alphabetic';
+    c.font = `21px ${MONO}`; c.textBaseline = 'alphabetic';
     const all = [...this.lines, `$ ${this.typed}${Math.floor(this.now * 2) % 2 ? '' : '▌'}`];
-    all.slice(-10).forEach((line, i) => { c.fillStyle = line.startsWith('$') ? '#ffb0c0' : '#fff3ec'; c.fillText(line, x + 18, y + 60 + i * 24); });
+    all.slice(-8).forEach((line, i) => { c.fillStyle = line.startsWith('$') ? '#ffb0c0' : '#fff3ec'; c.fillText(line, x + 18, y + 64 + i * 31); });
   }
 }

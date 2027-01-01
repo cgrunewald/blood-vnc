@@ -1,12 +1,12 @@
 # Third-party notices
 
-blood-vnc itself contains no third-party code. The website and the film use what follows.
+The blood-vnc library contains no third-party code. The website and the video use these assets.
 
 ## Hemo-chan
 
-The mascot of Blood. `site/hemo/rig_a.blood` to `rig_d.blood` are Anomaly's rig from
+Hemo-chan is the mascot of Blood. `site/hemo/rig_a.blood` to `rig_d.blood` are Anomaly's rig from
 [anomalyco/blood](https://github.com/anomalyco/blood) (`site/requiem/hemo_rig_*.blood`, commit `dcd8742`), without the
-parts that draw to a browser canvas and make her voice. `site/hemo.js` and `site/hemo/abi.blood` are our own.
+canvas drawing and voice code. `site/hemo.js` and `site/hemo/abi.blood` are part of blood-vnc.
 
     MIT License
     
@@ -30,9 +30,9 @@ parts that draw to a browser canvas and make her voice. `site/hemo.js` and `site
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Anomaly did not make or endorse this project.
+Anomaly is not involved in this project and has not endorsed it.
 
-## Typefaces
+## Fonts
 
-- **Fredoka**, SIL Open Font License 1.1: `site/fonts/fredoka-OFL.txt`
-- **IBM Plex Mono**, SIL Open Font License 1.1: `site/fonts/plex-mono-OFL.txt`
+- **Fredoka**, SIL Open Font License 1.1: [licence](https://github.com/cgrunewald/blood-vnc/blob/main/site/fonts/fredoka-OFL.txt)
+- **IBM Plex Mono**, SIL Open Font License 1.1: [licence](https://github.com/cgrunewald/blood-vnc/blob/main/site/fonts/plex-mono-OFL.txt)

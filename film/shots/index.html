@@ -8,15 +8,15 @@
 @font-face { font-family: "Plex Mono"; src: url(plex.ttf) }
 * { box-sizing: border-box }
 body { margin: 0; width: 960px; height: 540px; overflow: hidden; background: #140f24; color: #fff3ec; font-family: Fredoka }
-canvas#sky, canvas#her { position: absolute; inset: 0; width: 960px; height: 540px }
+canvas#sky, canvas#her { pointer-events: none; position: absolute; inset: 0; width: 960px; height: 540px }
 .win { position: absolute; border-radius: 12px; overflow: hidden; background: #0d0918; box-shadow: 0 0 0 2px #fff3ec, 0 18px 50px #0009 }
 .bar { height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 12px; background: #fff3ec; color: #441d1c; font-size: 13px; font-weight: 500 }
 .bar i { width: 10px; height: 10px; border-radius: 5px; background: #e85a58 } .bar i + i { background: #ffc46b } .bar i + i + i { background: #7fd9b8 }
 .bar span { margin-left: 8px; padding: 2px 12px; border-radius: 10px; background: #f5dcd2; font: 12px "Plex Mono" }
 .screen { width: 100%; height: calc(100% - 28px) } .screen img { display: block; width: 100%; height: 100% }
 #mouse[hidden] { display: none }
-#mouse { position: absolute; left: 0; top: 0; width: 26px; z-index: 9; filter: drop-shadow(0 2px 3px #0008) }
-pre { margin: 0; padding: 14px 18px; font: 12.5px/1.62 "Plex Mono"; color: #fff3ec; background: #1a1230; height: 100% }
+#mouse { pointer-events: none; position: absolute; left: 0; top: 0; width: 26px; z-index: 9; filter: drop-shadow(0 2px 3px #0008) }
+pre { margin: 0; padding: 18px 24px; font: 17px/1.75 "Plex Mono"; color: #fff3ec; background: #1a1230; height: 100% }
 pre b { font-weight: 400; color: #ff93ae } pre s { text-decoration: none; color: #9ff0d0 } pre u { text-decoration: none; color: #a890c0 }
 </style>
 <canvas id="sky"></canvas><div id="stage"></div><canvas id="her"></canvas>

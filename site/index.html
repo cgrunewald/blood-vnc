@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>blood-vnc: your other computer, in any window</title>
-<meta name="description" content="A fast VNC client written in Blood, for browsers, terminals, Rust and Blood. Try it here: Hemo-chan is waiting.">
+<title>blood-vnc, a VNC client library</title>
+<meta name="description" content="A VNC client library for browsers, terminals, Rust and Blood. Try the live demo.">
 <meta name="theme-color" content="#140f24">
 <meta property="og:title" content="blood-vnc">
-<meta property="og:description" content="Your other computer, in any window. A fast VNC client written in Blood.">
+<meta property="og:description" content="A VNC client library for browsers, terminals, Rust and Blood.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cgrunewald.github.io/blood-vnc/">
 <meta property="og:image" content="https://cgrunewald.github.io/blood-vnc/film.png">
@@ -24,7 +24,7 @@ body { margin: 0; color: #e6d6e6; font: 17px/1.6 system-ui, sans-serif; backgrou
 main { width: min(1060px, 100% - 40px); margin: 0 auto; padding: 44px 0 72px }
 h1, h2, .big, .go a { font-family: Fredoka, ui-rounded, system-ui, sans-serif }
 h1 { margin: 0; text-align: center; font-size: clamp(52px, 11vw, 104px); line-height: 1; font-weight: 700; color: var(--cream) }
-.sub { margin: 12px 0 30px; text-align: center; font: 500 clamp(21px, 3.4vw, 32px)/1.25 Fredoka, ui-rounded, sans-serif; color: var(--pink); text-wrap: balance }
+.sub { font-kerning: none; margin: 12px 0 30px; text-align: center; font: 500 clamp(21px, 3.4vw, 32px)/1.25 Fredoka, ui-rounded, sans-serif; color: var(--pink); text-wrap: balance }
 h2 { margin: 72px 0 10px; font-size: clamp(28px, 4.4vw, 40px); line-height: 1.15; color: var(--cream); text-wrap: balance }
 p { max-width: 66ch; margin: 0 0 16px } a { color: var(--pink) }
 .win { overflow: hidden; border-radius: 16px; background: #0d0918; box-shadow: 0 0 0 3px var(--cream), 0 26px 80px #0009 }
@@ -42,6 +42,7 @@ video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; margin-to
 .race { display: grid; grid-template-columns: max-content 1fr; gap: 26px 28px; align-items: center; margin: 26px 0 }
 .big { font-size: clamp(44px, 8vw, 76px); line-height: 1; font-weight: 700; color: var(--coral) }
 .race div b { display: block; margin-bottom: 8px; font-weight: 600; color: var(--cream) }
+.race small { display: block; font: 13px/1.5 "Plex Mono", monospace; color: var(--lilac) }
 .race div i { display: block; height: 11px; margin-top: 6px; border-radius: 6px; background: var(--dusk) } .race div i:first-of-type { background: var(--coral) }
 .code { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr)); gap: 24px; margin-top: 22px }
 .code > * { min-width: 0 }
@@ -54,54 +55,60 @@ footer { margin-top: 72px; font-size: 15px; color: var(--lilac) } footer p { max
 <body>
 <main>
   <h1>blood-vnc</h1>
-  <p class="sub" style="max-width:none">Your other computer, in any window.</p>
+  <p class="sub" style="max-width:none">A VNC client for browsers, terminals, Rust and Blood</p>
 
   <div class="win">
     <div class="bar"><i></i><i></i><i></i><span>hemo-pc</span><output id="stats"></output></div>
-    <div id="screen"><noscript><p>This is a live demo and needs JavaScript.</p></noscript></div>
+    <div id="screen"><noscript><p>The demo needs JavaScript.</p></noscript></div>
   </div>
-  <p class="under">That's a live VNC session. Poke Hemo-chan, or click and type her something.</p>
-  <p class="go"><a href="#film">Watch the film</a><a href="https://github.com/cgrunewald/blood-vnc">Code on GitHub</a></p>
+  <p class="under">This is a live VNC session with a small server that runs in the page. Click the desktop, type something and press Enter.</p>
+  <p class="go"><a href="https://github.com/cgrunewald/blood-vnc">View on GitHub</a><a href="#video">Watch the video</a></p>
 
-  <h2 id="film">The film</h2>
-  <p>40 seconds, with sound. The windows in it are blood-vnc itself, recorded.</p>
-  <video controls playsinline preload="metadata" poster="film.png" width="1920" height="1080" aria-label="The blood-vnc film: 40 seconds, with sound">
+  <h2 id="video">Video</h2>
+  <p>A 40-second tour of the browser client, the terminal viewer and the APIs, with sound. It was recorded frame by frame, so it doesn't show real-time speed.</p>
+  <video controls playsinline preload="metadata" poster="film.png" width="1920" height="1080" aria-label="A 40-second tour of blood-vnc, with music">
     <source src="blood-vnc.mp4" type="video/mp4">
-    <a href="blood-vnc.mp4">Watch the film</a>
+    <a href="blood-vnc.mp4">Download the video</a>
   </video>
 
-  <h2>How fast?</h2>
-  <p>Average time to decode 15 recorded sessions at 1920×1080. Shorter is better.</p>
+  <h2>Benchmarks</h2>
+  <p>Time to replay 15 recorded 1920×1080 sessions. Shorter bars are faster. Each speedup is the geometric mean over the recordings.</p>
   <div class="race">
-    <span class="big">2.8×</span><div><b>as fast as noVNC 1.7.0, in Chromium</b><i style="width:35.7%"></i><i></i></div>
-    <span class="big">1.9×</span><div><b>as fast as TigerVNC 1.16.2, native</b><i style="width:52.6%"></i><i></i></div>
-    <span class="big">1.8×</span><div><b>as fast as LibVNCClient 0.9.15, native</b><i style="width:55.6%"></i><i></i></div>
+    <span class="big">2.8×</span><div><b>as fast as noVNC 1.7.0, in Chromium</b><i style="width:35.7%"></i><small>blood-vnc</small><i></i><small>noVNC</small></div>
+    <span class="big">1.9×</span><div><b>as fast as TigerVNC 1.16.2, native</b><i style="width:52.6%"></i><small>blood-vnc</small><i></i><small>TigerVNC</small></div>
+    <span class="big">1.8×</span><div><b>as fast as LibVNCClient 0.9.15, native</b><i style="width:55.6%"></i><small>blood-vnc</small><i></i><small>LibVNCClient</small></div>
   </div>
-  <p class="small">Some sessions are a tie: raw pixels with LibVNCClient, and JPEG video with TigerVNC, where blood-vnc also uses 1.8 times the processor time. Native blood-vnc uses up to 8 threads, LibVNCClient one. <a href="https://github.com/cgrunewald/blood-vnc/blob/main/bench/results/RESULTS.md">Every number and how it was measured</a>.</p>
+  <p class="small">The browser times include drawing. blood-vnc draws at most once per screen refresh and noVNC draws every update. Native blood-vnc uses up to 8 threads and more total CPU time than the other two. On raw data it is about as fast as LibVNCClient, and on JPEG video about as fast as TigerVNC. Network and input delay were not measured. <a href="https://github.com/cgrunewald/blood-vnc/blob/main/bench/results/RESULTS.md">See all results</a>.</p>
 
-  <h2>One core, four homes</h2>
-  <p>In a browser it has noVNC's interface. In a terminal, <code>bvnc</code> draws with the kitty graphics protocol. Rust has a crate, and Blood a package.</p>
+  <h2>Usage</h2>
+  <p>You currently build blood-vnc from source. See the <a href="https://github.com/cgrunewald/blood-vnc#build">build steps</a>, the <a href="https://github.com/cgrunewald/blood-vnc/blob/main/examples/snapshot/main.blood">Blood example</a> and the <a href="https://github.com/cgrunewald/blood-vnc#limitations">limitations</a>.</p>
   <div class="code">
-    <div class="win"><div class="bar"><i></i><i></i><i></i><span>JavaScript</span></div><pre>import RFB from './rfb.js';
+    <div class="win"><div class="bar"><i></i><i></i><i></i><span>Browser</span></div><pre>import RFB from './rfb.js';
 
 const rfb = new RFB(
   document.querySelector('#screen'),
   'wss://example.org/vnc');
 rfb.scaleViewport = true;</pre></div>
-    <div class="win"><div class="bar"><i></i><i></i><i></i><span>Rust</span></div><pre>let mut vnc = Connection::open(
-    "192.168.1.5:5900", Options::default())?;
+    <div class="win"><div class="bar"><i></i><i></i><i></i><span>Terminal (kitty)</span></div><pre>export VNC_PASSWORD=secret
+build/bvnc 192.168.1.5:1
 
-for event in vnc.wait()? {
-    // Event::Frame: vnc.client.pixels()
+# Press Ctrl+] to disconnect.</pre></div>
+    <div class="win" style="grid-column:1/-1"><div class="bar"><i></i><i></i><i></i><span>Rust</span></div><pre>use blood_vnc::{Connection, Event, Options};
+
+let mut vnc = Connection::open("192.168.1.5:5900", Options::default())?;
+loop {
+    for event in vnc.wait()? {
+        if let Event::Frame = event {
+            draw(vnc.client.pixels());
+        }
+    }
 }</pre></div>
   </div>
-
-  <h2>Clean room</h2>
-  <p>The library was written from the published specifications. Whoever wrote it never saw the code of the libraries above; <a href="https://github.com/cgrunewald/blood-vnc/blob/main/clean-room/POLICY.md">the rules</a> say who could see what.</p>
+  <p class="small" style="margin-top:22px">The browser API is modelled on noVNC's <code>RFB</code> class but doesn't cover all of it.</p>
 
   <footer>
-    <p>In the demo, a small VNC server runs in this page and sends Hemo-chan's desktop to blood-vnc, which decodes it like any other. Nothing leaves your browser.</p>
-    <p>MIT licence. Hemo-chan is the mascot of <a href="https://github.com/anomalyco/blood">Blood</a>, drawn by Anomaly's own rig. The film is made with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>. Anomaly has no part in this project.</p>
+    <p>blood-vnc is a <a href="https://github.com/cgrunewald/blood-vnc#clean-room-implementation">clean-room implementation</a> based on public specifications and API documentation. MIT licence.</p>
+    <p>Hemo-chan is the mascot of <a href="https://github.com/anomalyco/blood">Blood</a>, by Anomaly (<a href="https://github.com/cgrunewald/blood-vnc/blob/main/THIRD-PARTY-NOTICES.md">licence</a>). The video was made with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>. Anomaly is not involved in this project.</p>
   </footer>
 </main>
 <script type="module">
@@ -115,7 +122,6 @@ for event in vnc.wait()? {
     await Promise.race([Promise.all(['500 20px Fredoka', '12px "Plex Mono"'].map((f) => document.fonts.load(f))), wait(1500)]);
     const desk = await Desktop.create(), server = new Server(desk.canvas, 'hemo-pc');
     server.onpointer = desk.onpointer; server.onkey = desk.onkey;
-    desk.onpoke = () => desk.say(['hi!', 'boing!', 'again, again!', 'that tickles!'][Math.floor(Math.random() * 4)]);
     const rfb = new RFB(screen, server);
     rfb.scaleViewport = true;
     rfb.background = '#0d0918';
@@ -141,7 +147,7 @@ for event in vnc.wait()? {
   } catch (e) {
     console.error(e);
     screen.textContent = '';
-    screen.append(Object.assign(document.createElement('p'), { textContent: 'The demo could not start in this browser. The film below shows it.' }));
+    screen.append(Object.assign(document.createElement('p'), { textContent: "The demo couldn't start in this browser." }));
   }
 </script>
 </body>

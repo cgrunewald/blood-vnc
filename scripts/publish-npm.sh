@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the npm package to dist/npm and tries it in a new app: scripts/publish-npm.sh 0.1.0
-# With --publish it also puts it on npm, under the grunewaldlabs organisation. It asks you to log in if you haven't.
+# Builds the npm package in dist/npm and tests it in a new Vite app: scripts/publish-npm.sh 0.1.0
+# --publish also releases it under the grunewaldlabs organisation, and asks you to log in to npm if needed.
 # Needs Blood, wasm-ld, node with npm, git and Chromium.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

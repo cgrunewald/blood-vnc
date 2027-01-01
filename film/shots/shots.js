@@ -53,15 +53,6 @@ function pointer(path, clicks = []) {
 }
 /** Hemo-chan outside of any window. Her feet stand at `y`. */
 function her(x, y, size, look = null) { hemo.step(1 / 60, look); hemo.draw(front, (x - size / 2) * 2, (y - size * 0.95) * 2, size * 2); }
-function bubble(text, x, y, at) {
-  const u = ease((n - at) / 14); if (n < at) return;
-  const c = front; c.save(); c.translate(x * 2, y * 2); c.scale(2 * u, 2 * u); c.font = '600 24px Fredoka'; c.textBaseline = 'middle';
-  const w = c.measureText(text).width + 40;
-  c.fillStyle = '#fff3ec'; c.beginPath(); c.roundRect(0, -50, w, 50, 25); c.fill(); c.beginPath(); c.moveTo(6, -24); c.lineTo(-18, 6); c.lineTo(30, -4); c.fill();
-  c.fillStyle = '#441d1c'; c.fillText(text, 20, -24); c.restore();
-}
-function talk(at, frames) { hemo.speak(n >= at && n < at + frames ? 0.4 + 0.55 * Math.abs(Math.sin(n * 0.34)) : 0, 0.5 + 0.5 * Math.sin(n * 0.12)); }
-
 const RUST = `<b>let mut</b> vnc = Connection::<s>open</s>(
     <s>"hemo-pc:5900"</s>, Options::default())?;
 
@@ -72,48 +63,36 @@ const RUST = `<b>let mut</b> vnc = Connection::<s>open</s>(
         }
     }
 }`;
-const BLOOD = `<b>let</b> s: bv.Session =
-    bv.Session.<s>new</s>(bv.Options {})
-<b>let</b> fb: Vec&lt;u8&gt; = []
+const BLOOD = `<b>let</b> s = bv.Session.<s>new</s>(bv.Options {})
 
-<u>// bytes in</u>
-s.<s>feed</s>(got, <b>mut</b> fb)
-<u>// pixels in fb, bytes out</u>
-std.sys.Net.<s>send</s>(net, s.out)?
+<u>// Decode what the server sent</u>
+s.<s>feed</s>(received, <b>mut</b> framebuffer)
+
+<u>// Send the replies</u>
+std.sys.Net.<s>send</s>(socket, s.out)?
 s.out.<s>clear</s>()`;
 
 // Shots: `length` in beats; `setup`, then `each` frame. A shot may return where the real mouse should be, and keys to type.
 const SHOTS = {
-  sleep: { from: 0, length: 10, async setup() { await remote(148, 24, 664, 'hemo-pc', 15.5); },
-    each() {
-      if (n === 8.1 * BEAT) desk.say('oh! hi!');
-      return pointer([[4, 1000, 470], [6.4, 400, 262], [7.4, 360, 270], [10, 420, 220]], [7.4]);
-    } },
-  title: { from: 10, length: 8, setup() { hemo.step(6); },
-    each() { if (n === 2 || n === 2.6 * BEAT + 2) hemo.tap(); her(210, 470, 360, { x: 60, y: -5 }); } },
-  browser: { from: 18, length: 10, async setup() { this.win = await remote(330, 76, 600, 'https://my.site/desk', 2); },
+  title: { from: 0, length: 8, setup() { hemo.step(3); },
+    each() { if (n === 2 || n === 4 * BEAT - 8) hemo.tap(); her(210, 470, 360, { x: 60, y: -5 }); } },
+  browser: { from: 8, length: 16, async setup() { this.win = await remote(330, 76, 600, 'https://example.org/desk', 15.5); },
     each() {
       rise(this.win, 0);
-      if (n === Math.round(3.2 * BEAT)) desk.hemo.tap();
-      const text = 'hello from here', k = (n - 3.6 * BEAT) / 5, key = Number.isInteger(k) && k >= 0 && k <= text.length ? (text[k] ?? 'Enter') : null;
-      return { ...pointer([[0.5, 940, 300], [1.6, 560, 150], [2.6, 430, 300], [3.6, 640, 420], [6, 800, 330], [7.5, 620, 210], [10, 560, 200]]), key };
+      const text = 'hello from Chromium', k = (n - 6 * BEAT) / 5, key = Number.isInteger(k) && k >= 0 && k <= text.length ? (text[k] ?? 'Enter') : null;
+      return { ...pointer([[1, 940, 440], [3.6, 530, 300], [4.6, 530, 300], [6, 640, 440], [16, 650, 446]], [4.2]), key };
     } },
-  terminal: { from: 28, length: 8, setup() { this.win = document.createElement('div'); this.win.className = 'win'; Object.assign(this.win.style, { left: '30px', top: '66px', width: '620px', height: '428px' });
+  terminal: { from: 24, length: 16, setup() { this.win = document.createElement('div'); this.win.className = 'win'; Object.assign(this.win.style, { left: '30px', top: '66px', width: '620px', height: '428px' });
       this.win.innerHTML = '<div class="bar"><i></i><i></i><i></i><span>kitty</span></div><div class="screen"><img></div>'; stage.append(this.win); },
     async each() { rise(this.win, 0); const img = this.win.querySelector('img'); img.src = `/terminal/${Math.min(n, window.terminalFrames - 1)}.png`; await img.decode(); } },
-  code: { from: 36, length: 9, setup() { this.a = card(40, 150, 430, 290, 'main.rs', RUST); this.b = card(490, 150, 430, 290, 'main.blood', BLOOD); hemo.step(3); },
-    each() {
-      rise(this.a, 0); rise(this.b, 2 * BEAT);
-      if (n === 4 * BEAT) hemo.tap();
-      front.save(); front.beginPath(); front.rect(0, 0, 1920, 300); front.clip();
-      her(480, 340 - 138 * ease((n - 3 * BEAT) / 24), 190, { x: 0, y: 60 }); front.restore();
-    } },
-  numbers: { from: 45, length: 15, setup() { hemo.step(4); },
-    each() { if ([2, 6, 10].some((b) => n === b * BEAT - 8)) hemo.tap(); her(770, 492, 300, { x: -60, y: 0 }); } },
-  clean: { from: 60, length: 8, setup() { hemo.step(3.5); },
-    each() { talk(3 * BEAT, 34); her(730, 492, 330, { x: -48, y: 0 }); bubble('promise!', 810, 190, 3 * BEAT); } },
-  end: { from: 68, length: 12, setup() { hemo.step(3); },
-    each() { if (n < 8 * BEAT) hemo.sing((n + 4) / BEAT, 1); else hemo.sing(null); if (n === 8 * BEAT + 6) hemo.tap(); her(480, 300, 290); } },
+  rust: { from: 40, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.rs', RUST); hemo.step(3); },
+    each() { rise(this.a, 0); her(800, 492, 270, { x: -60, y: 0 }); } },
+  blood: { from: 48, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.blood', BLOOD); hemo.step(4); },
+    each() { rise(this.a, 0); her(800, 492, 270, { x: -60, y: 0 }); } },
+  numbers: { from: 56, length: 16, setup() { hemo.step(4); },
+    each() { if ([2, 6, 10].some((b) => n === b * BEAT - 8)) hemo.tap(); her(820, 500, 250, { x: -60, y: 0 }); } },
+  end: { from: 72, length: 8, setup() { hemo.step(3); },
+    each() { hemo.sing((n + 4) / BEAT, 1); her(480, 300, 270); } },
 };
 window.shots = Object.entries(SHOTS).map(([name, s]) => ({ name, from: s.from, length: s.length }));
 

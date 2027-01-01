@@ -1,107 +1,153 @@
 # blood-vnc
 
-[![Hemo-chan jumps for joy beside the name blood-vnc. Your other computer, in any window.](site/film.png)](https://cgrunewald.github.io/blood-vnc/)
+[![blood-vnc, a VNC client for browsers, terminals, Rust and Blood](site/film.png)](https://cgrunewald.github.io/blood-vnc/)
 
-[**Try it in your browser**](https://cgrunewald.github.io/blood-vnc/) · [Watch the film](https://cgrunewald.github.io/blood-vnc/#film) · [Speed](#speed) · [Build](#build)
+blood-vnc is a VNC client library written in [Blood](https://github.com/anomalyco/blood). It runs in browsers as WebAssembly, in native Rust and Blood programs, and in the terminal as a viewer called `bvnc`.
 
-A VNC client library written in Blood, made from the protocol's specifications alone. One core serves four hosts:
+[Live demo](https://cgrunewald.github.io/blood-vnc/) · [Video](https://cgrunewald.github.io/blood-vnc/#video) · [Benchmarks](#benchmarks) · [Limitations](#limitations)
 
-| Use it from | How | Where |
+| Platform | What you use | Source |
 |---|---|---|
-| Browsers | `new RFB(element, url)`, with the interface noVNC documents | `packages/web` |
+| Browser | the `RFB` class, modelled on noVNC's API | `packages/web` |
 | Rust | the `blood-vnc` crate | `crates/blood-vnc` |
-| Blood | a dependency on the package `bv` | `core`, example in `examples/snapshot` |
-| Terminals | `bvnc HOST`, drawn with the kitty graphics protocol | `terminal` |
+| Blood | the `bv` package | `core`, with an example in `examples/snapshot` |
+| Terminal | `bvnc HOST`, which draws with the kitty graphics protocol | `terminal` |
 
-The core does no I/O. You give it the server's bytes and a framebuffer; it gives you pixels, events and bytes to send.
+The core does no networking of its own. You pass it bytes from the server and a framebuffer. It updates the pixels and gives you events and the bytes to send back.
 
 ## Build
 
 You need Blood 0.0.25. The browser build also needs `wasm-ld`.
 
 ```sh
-packages/web/build.sh                                      # packages/web/bv.wasm
-cargo build --release                                      # compiles the core and links it
-blood build bv.term.main --release -o build/bvnc           # the terminal viewer
+packages/web/build.sh                              # browser: packages/web/bv.wasm
+cargo build --release                              # Rust crate
+blood build bv.term.main --release -o build/bvnc   # terminal viewer
 ```
+
+## Usage
 
 ### Browser
 
-```js
-import RFB from './rfb.js';           // bv.wasm and jpeg-worker.js must lie next to it, or set RFB.wasm and RFB.jpegWorker
-const rfb = new RFB(document.querySelector('#screen'), 'wss://example.org/vnc', { credentials: { password } });
-rfb.scaleViewport = true;
+Serve `rfb.js`, `bv.wasm` and `jpeg-worker.js` from the same folder.
+
+```html
+<div id="screen" style="width: 1024px; height: 640px"></div>
+<script type="module">
+  import RFB from './rfb.js';
+
+  const rfb = new RFB(document.querySelector('#screen'), 'wss://example.org/vnc');
+  rfb.scaleViewport = true;
+</script>
 ```
 
-As with noVNC, the server must speak WebSocket, or a proxy such as websockify must stand before it. `packages/web/index.html` is a small viewer.
+If the server needs a password, pass `{ credentials: { password: '...' } }` as the third argument.
+
+Given a URL, `RFB` connects over WebSocket. If your VNC server only accepts TCP, run [websockify](https://github.com/novnc/websockify) in front of it. You can also pass an `RTCDataChannel` or an object with the same interface as a WebSocket.
+
+If your bundler moves the other two files, set `RFB.wasm` and `RFB.jpegWorker` to their URLs before you connect. `packages/web/index.html` is a small working viewer.
 
 ### Rust
 
 ```rust
-let mut vnc = blood_vnc::Connection::open("127.0.0.1:5900", blood_vnc::Options::default())?;
-for event in vnc.wait()? { /* Event::Frame: see vnc.client.pixels() and take_damage() */ }
+use blood_vnc::{Connection, Event, Options};
+
+let mut vnc = Connection::open("127.0.0.1:5900", Options::default())?;
+loop {
+    for event in vnc.wait()? {
+        if let Event::Frame = event {
+            let (width, height) = vnc.client.size();
+            let pixels = vnc.client.pixels();
+            // draw them
+        }
+    }
+}
 ```
 
-`Client` is the same without a socket, for your own event loop.
+`Connection` handles the TCP socket. To use your own event loop, use `Client`, which has no socket.
 
 ### Terminal
 
 ```sh
-VNC_PASSWORD=secret build/bvnc 192.168.1.5:1      # Ctrl+] leaves
+VNC_PASSWORD=secret build/bvnc 192.168.1.5:1
 ```
 
-In kitty it edits one image in place, and passes pixels through temporary files if the terminal runs on the same machine. `--tiles` suits terminals that can't edit images; `--inline` keeps everything in the terminal's own stream, as over SSH. Only kitty has been tested.
+`:1` is the display number, so this connects to port 5901. Use `HOST::PORT` to give a port directly. Press Ctrl+] to disconnect.
+
+`bvnc` needs a terminal that supports the kitty graphics protocol. Only kitty itself has been tested. In other terminals, `bvnc` draws many small images instead of updating one.
+
+If the terminal is on the same machine, `bvnc` passes pixels to it in temporary files. Use `--inline` to turn that off.
 
 ### Threads
 
-Native builds decode JPEG, Tight and ZRLE on up to 8 threads. `Options::threads` in Rust and `bv_threads` in C change that; 1 uses only the caller's thread. In Blood, `Session.feed` stays on one thread, and `Session.feed_parallel` needs `std.tasks.Tasks` (provide `std.tasks.PoolTasks`) and the capability `.Scheduler` on the dependency.
+Native builds use up to 8 threads for JPEG, Tight and ZRLE. Small updates stay on one thread because splitting them would be slower. To change the limit, set `Options::threads` in Rust or call `bv_threads` in C. In Blood, `Session.feed` uses one thread and `Session.feed_parallel` uses several.
 
-All work is finished when the call returns, and the pixels are the same for any number of threads. The more input a call gets, the more it can share out, so read with a large buffer (1 MB in `Connection`). Tight and ZRLE are one long zlib stream each; it is cut where the server flushed it, after each rectangle, and what a piece copies from before its start is filled in afterwards (`core/inflate.blood`, `core/batch.blood`). Servers that don't flush get the same pixels, from one thread. So do small updates (less than 96 kB of zlib data at a time), where threads cost more than they save. Other encodings use one thread.
+Read into a large buffer, because rectangles that arrive in the same call can be decoded in parallel. `Connection` uses 1 MiB.
 
-WebAssembly has one thread. In the browser, JPEG pictures go to up to 6 Web Workers (`jpeg-worker.js`), which need no special HTTP headers. If the page's policy forbids workers, the page decodes them itself. Set `RFB.jpegWorker = null` to do without.
+In the browser, JPEG is decoded in up to 6 Web Workers and everything else on one thread. Set `RFB.jpegWorker = null` to turn the workers off.
 
-## What it speaks
+## Supported features
 
-- **Security:** none, VNC password, Tight (none, VNC, Unix login), VeNCrypt's Plain, None and VNC without TLS.
-- **Encodings:** raw, CopyRect, RRE, CoRRE, hextile, zlib, zlibhex, Tight (with JPEG), TRLE, ZRLE.
-- **Extensions:** desktop resize both ways, pointer images, desktop name, continuous updates, fences, QEMU key codes, extra mouse buttons, power control, UTF-8 clipboard.
+- **Security types:** None, VNC password, Tight (None, VNC and Unix login), VeNCrypt without TLS (Plain, None and VNC)
+- **Encodings:** Raw, CopyRect, RRE, CoRRE, Hextile, Zlib, ZlibHex, Tight (including JPEG), TRLE, ZRLE
+- **Extensions:** desktop resizing, remote cursors, desktop name, continuous updates, fences, QEMU key codes, extra mouse buttons, power control, UTF-8 clipboard
 
-Missing: TLS, RSA-AES, Apple and Microsoft logins; H.264; progressive JPEG; repeater IDs; colour maps; input methods (IME) and on-screen keyboards in the browser. Without TLS a password or a session is only as safe as the network: use `wss://` or an SSH tunnel.
+## Limitations
+
+- There is no TLS. Use `wss://` or an SSH tunnel on any network you don't trust.
+- RSA-AES, Apple and Microsoft logins are not supported.
+- H.264, progressive JPEG and colour maps are not supported.
+- In the browser, input methods (IME) and on-screen keyboards don't work.
+- The browser API covers part of noVNC's. Repeater IDs and server verification are missing, and `approveServer()` does nothing.
+
+## Benchmarks
+
+The benchmark replays 15 recorded 1920×1080 sessions. Each figure is the geometric mean of the speedups on those recordings.
+
+| Compared with | Speedup | Range across recordings |
+|---|---:|---:|
+| noVNC 1.7.0, in Chromium | 2.8× | 1.2× to 9.7× |
+| TigerVNC 1.16.2, native | 1.9× | 1.0× to 3.8× |
+| LibVNCClient 0.9.15, native | 1.8× | 1.0× to 3.6× |
+
+- The browser times include drawing to the canvas, in whichever canvas mode was faster for each library. blood-vnc draws at most once per screen refresh and noVNC draws every update, which accounts for part of the difference.
+- blood-vnc uses up to 8 threads, so it also uses more CPU time: 5.8 s in total for the 15 recordings, compared with 5.4 s for TigerVNC and 3.6 s for LibVNCClient, which has one thread.
+- On raw data, blood-vnc is about as fast as LibVNCClient. On JPEG video, it is about as fast as TigerVNC.
+- Input delay, slow networks and memory use were not measured.
+
+[`bench/results/RESULTS.md`](bench/results/RESULTS.md) has every result and the test setup.
 
 ## Tests
 
 ```sh
 blood test core
 cargo test
-packages/web/test/live.mjs     # Chromium against a real server; its first lines say how
 ```
 
-`bench/CONTRACT.md` describes the recordings that every decoder is checked with, and `bench/run.py` runs the comparison. Results: `bench/results/RESULTS.md`.
-
-## Speed
-
-Decoding recorded 1920x1080 sessions, compared by elapsed time (`bench/results/RESULTS.md` has every number and the conditions):
-
-- **noVNC 1.7.0, in Chromium:** 2.8 times as fast on average, each library in its better canvas mode, from 1.2 times (raw video) to 9.7 times.
-- **LibVNCClient 0.9.15, native:** 1.8 times as fast on average. It uses one thread: blood-vnc is 2 to 3.6 times as fast where its threads help (JPEG, and large Tight and ZRLE updates), for 1.3 to 2 times the CPU time. On raw data, and on ZRLE with small updates, the two are level.
-- **TigerVNC 1.16.2, native:** 1.9 times as fast on average with a little over half the CPU time. On JPEG video the two are level, and blood-vnc uses 1.8 times the CPU time.
-
-## The website and the film
-
-[The website](https://cgrunewald.github.io/blood-vnc/) runs blood-vnc live: a small VNC server in the page (`site/server.js`) sends it a desktop where Hemo-chan, Blood's mascot, lives (`site/desktop.js`). She is drawn by Anomaly's own rig, in Blood (`site/hemo`).
-
-The film is written in Blood with [Bloodshot](https://github.com/anomalyco/bloodshot). Its windows are blood-vnc itself, recorded: in Chromium, and as `bvnc` in a real kitty. Beside them Hemo-chan is drawn directly. The recording is taken one picture at a time, so it shows what is drawn and not how fast; speed is in the figures, which are the averages above.
+The browser test types shell commands into a real VNC desktop, so use a disposable one. It must run on this machine, have a VNC password, and have a terminal open at position (400, 300). It also needs clipboard support and desktop resizing.
 
 ```sh
-scripts/build-site.sh              # the website, to site/dist; --publish puts it online
-film/make.sh BLOODSHOT_CHECKOUT    # the film; its first lines say what it needs
-scripts/publish-npm.sh 0.1.0       # the npm package, to dist/npm, tried in a new app; --publish puts it on npm
+node packages/web/test/live.mjs PLAYWRIGHT_DIR CHROMIUM PROXY_PORT VNC_PORT PASSWORD OUTPUT_DIR
 ```
 
-## Clean room
+The desktop's shell and Node must both be able to use `OUTPUT_DIR`.
 
-`clean-room/POLICY.md` lists the sources that were allowed and who could see what.
+## Clean-room implementation
+
+blood-vnc was written from public specifications and API documentation. Its author did not read the source code of noVNC, TigerVNC or LibVNCClient during the work. A separate agent built those libraries for the benchmarks.
+
+The author is a language model, so it may have seen VNC code in its training data. [`clean-room/POLICY.md`](clean-room/POLICY.md) lists the sources and rules.
+
+## Website, video and npm package
+
+```sh
+scripts/build-site.sh              # build the website in site/dist; add --publish to deploy it
+film/make.sh BLOODSHOT_CHECKOUT    # render the video; requirements are listed in the script
+scripts/publish-npm.sh 0.1.0       # build and test the npm package; add --publish to release it
+```
+
+The website's demo connects to a small VNC server that runs in the page. The video was made with [Bloodshot](https://github.com/anomalyco/bloodshot) from recordings of the browser client in Chromium and `bvnc` in kitty. They were recorded frame by frame, so the video doesn't show real-time speed.
 
 ## Licence
 
-MIT. Hemo-chan and the typefaces belong to others: see `THIRD-PARTY-NOTICES.md`.
+MIT. Hemo-chan and the fonts have their own licences, listed in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).

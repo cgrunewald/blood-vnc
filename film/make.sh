@@ -15,7 +15,7 @@ mkdir -p "$shot/src/examples/flagship/blood_vnc" "$shot/target"
 cp "$here/blood_vnc/main.blood" "$shot/src/examples/flagship/blood_vnc/"
 dir=$(mktemp -d); trap 'rm -r "$dir"' EXIT
 if [ "$what" != words ]; then
-  "$node" "$here/shots/terminal.mjs" "$dir/terminal" 240
+  "$node" "$here/shots/terminal.mjs" "$dir/terminal" 480
   "$node" "$here/shots/record.mjs" "$shot/target/blood_vnc_shots.mp4" "$dir/terminal"
 fi
 cd "$shot"

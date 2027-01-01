@@ -14,9 +14,9 @@ const run = (cmd, a, options = {}) => execFileSync(cmd, a, { cwd: root, stdio: '
 const read = (cmd, a, options = {}) => { const r = spawnSync(cmd, a, { cwd: root, encoding: 'utf8', ...options }); return { ok: r.status === 0, text: (r.stdout ?? '').trim(), error: (r.stderr ?? '').trim() }; };
 const step = (text) => console.log(`\n── ${text}`);
 
-if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version ?? '')) stop('say which version, such as: scripts/publish-npm.sh 0.1.0 [--publish]');
+if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version ?? '')) stop('no valid version given. Usage: scripts/publish-npm.sh VERSION [--publish]');
 const odd = args.filter((a) => a !== version && a !== '--publish');
-if (odd.length) stop(`I don't know ${odd.join(' ')}`);
+if (odd.length) stop(`unknown arguments: ${odd.join(' ')}`);
 /** npm quits when it finds no browser to open. With this it shows the link, for the login and for confirming a publish, and waits. */
 const NO_BROWSER = '--browser=false';
 /** A version such as 0.2.0-beta.1 must not become what `npm install` picks. */
@@ -24,16 +24,17 @@ const channel = version.includes('-') ? 'next' : 'latest';
 
 if (publish) {
   step('Checking the repository and npm');
-  if (read('git', ['status', '--porcelain']).text) stop('there are changes that are not committed. What is on npm should be in the history.');
+  if (read('git', ['status', '--porcelain']).text) stop('there are uncommitted changes. Commit or stash them before publishing.');
   run('git', ['fetch', '--quiet', 'origin', 'main']);
   if (!read('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main']).ok) stop('this commit is not on origin/main yet. Push it first.');
   if (!read('npm', ['whoami']).ok) {
-    console.log('Open the link below in any browser, on any device. This goes on by itself once you have logged in.');
-    try { run('npm', ['login', NO_BROWSER]); } catch { stop('the npm login did not finish. Run the same command again for a new link.'); }
+    console.log('Open this link to log in to npm. Publishing continues once you have logged in.');
+    try { run('npm', ['login', NO_BROWSER]); } catch { stop('npm login failed. Run the command again to get a new link.'); }
   }
   const who = read('npm', ['whoami']).text;
   const members = read('npm', ['org', 'ls', ORG, who, '--json']);
-  if (!members.ok || !members.text.includes(`"${who}"`)) stop(`${who} is not in the npm organisation ${ORG}, or npm wouldn't say. ${members.error}`);
+  if (!members.ok) stop(`could not check whether ${who} is in the npm organisation ${ORG}: ${members.error}`);
+  if (!members.text.includes(`"${who}"`)) stop(`${who} is not a member of the npm organisation ${ORG}.`);
   console.log(`Logged in as ${who}, a member of ${ORG}`);
 }
 
@@ -45,7 +46,7 @@ mkdirSync(pack, { recursive: true });
 const files = ['rfb.js', 'rfb.d.ts', 'jpeg-worker.js', 'bv.wasm'];
 for (const f of files) cpSync(join(from, f), join(pack, f));
 cpSync(join(root, 'LICENSE'), join(pack, 'LICENSE'));
-const description = 'A fast VNC client for the browser with the interface of noVNC. The core is written in Blood and compiled to WebAssembly';
+const description = 'A VNC client for the browser, with an API modelled on noVNC and a WebAssembly decoder written in Blood';
 writeFileSync(join(pack, 'package.json'), `${JSON.stringify({
   name: NAME, version, description, license: 'MIT', type: 'module', main: './rfb.js', types: './rfb.d.ts',
   exports: { '.': { types: './rfb.d.ts', default: './rfb.js' }, './bv.wasm': './bv.wasm', './jpeg-worker.js': './jpeg-worker.js', './package.json': './package.json' },
@@ -56,31 +57,54 @@ writeFileSync(join(pack, 'README.md'), `# ${NAME}
 
 ${description}.
 
-**This is early work and will change.**
+The API may change before version 1.0.
 
 \`\`\`sh
 npm install ${NAME}
 \`\`\`
 
+\`\`\`html
+<div id="screen" style="width: 1024px; height: 640px"></div>
+\`\`\`
+
 \`\`\`js
 import RFB from '${NAME}';
 
-const rfb = new RFB(document.querySelector('#screen'), 'wss://example.org/vnc', { credentials: { password } });
+const rfb = new RFB(document.querySelector('#screen'), 'wss://example.org/vnc');
 rfb.scaleViewport = true;
 \`\`\`
 
-The server must speak WebSocket, or a proxy such as websockify must stand before it.
+If the server needs a password, pass \`{ credentials: { password: '...' } }\` as the third argument.
 
-With Vite, add \`optimizeDeps: { exclude: ['${NAME}'] }\` to the configuration, so that the development server finds the WebAssembly file. If another bundler moves the code away from its files, name them before the first connection: \`RFB.wasm = …\` and \`RFB.jpegWorker = …\`.
+Given a URL, \`RFB\` connects over WebSocket. If your VNC server only accepts TCP, run [websockify](https://github.com/novnc/websockify) in front of it.
 
-[Try it](${SITE}) · [Documentation](${REPO}#readme) · MIT licence
+## Bundlers
+
+With Vite, add this to your configuration so that the development server can find the WebAssembly file:
+
+\`\`\`js
+optimizeDeps: { exclude: ['${NAME}'] }
+\`\`\`
+
+If your bundler doesn't copy \`bv.wasm\` and \`jpeg-worker.js\`, copy them from this package to your public folder and set their URLs before you connect:
+
+\`\`\`js
+RFB.wasm = '/assets/bv.wasm';
+RFB.jpegWorker = '/assets/jpeg-worker.js';
+\`\`\`
+
+## Compatibility
+
+The API covers part of noVNC's \`RFB\` class. Check the [limitations](${REPO}#limitations) before you switch.
+
+[Live demo](${SITE}) · [Documentation](${REPO}#readme) · MIT licence
 `);
 const [{ filename, integrity, size, files: packed }] = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', out], { cwd: pack, stdio: ['ignore', 'pipe', 'inherit'] }));
 const tarball = join(out, filename);
 console.log(`${NAME}@${version}: ${packed.length} files, ${Math.round(size / 1024)} kB packed`);
 for (const f of files) if (!packed.some((p) => p.path === f)) stop(`${f} is missing from the package`);
 
-step('Trying it in a new app');
+step('Testing the package in a new Vite app');
 const app = mkdtempSync(join(tmpdir(), 'blood-vnc-npm-'));
 try {
   const put = (name, text) => writeFileSync(join(app, name), text), here = { cwd: app };
@@ -108,19 +132,19 @@ window.Worker = class extends Real { constructor(u: string | URL, o?: WorkerOpti
 const pixel = (x: number, y: number) => Array.from(rfb.getImageData().data.slice((y * 320 + x) * 4, (y * 320 + x) * 4 + 3)).join();
 const until = async (what: string, f: () => boolean) => { for (let i = 0; i < 200; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 25)); } throw new Error(what); };
 (async () => {
-  await until('no picture', () => document.title === 'test' && pixel(5, 5) === '232,90,88' && pixel(60, 60) === '255,243,236');
+  await until('the first Hextile frame did not show the expected colours', () => document.title === 'test' && pixel(5, 5) === '232,90,88' && pixel(60, 60) === '255,243,236');
   c.fillStyle = '#2060c0'; c.fillRect(0, 0, 320, 200);
   const blob: Blob = await new Promise((r) => screen.toBlob((b) => r(b!), 'image/jpeg', 0.9));
   const jpeg = new Uint8Array(await blob.arrayBuffer()), n = jpeg.length;
   const head = [0, 0, 0, 1, 0, 0, 0, 0, 1, 64, 0, 200, 0, 0, 0, 7, 0x90, n & 127 | 128, n >> 7 & 127 | 128, n >> 14];
   channel.onmessage!({ data: Uint8Array.from([...head, ...jpeg]).buffer });
-  await until('no JPEG picture', () => { const [r, g, b] = pixel(60, 60).split(',').map(Number); return Math.abs(r - 32) < 5 && Math.abs(g - 96) < 5 && Math.abs(b - 192) < 5; });
+  await until('the JPEG frame did not show the expected colours', () => { const [r, g, b] = pixel(60, 60).split(',').map(Number); return Math.abs(r - 32) < 5 && Math.abs(g - 96) < 5 && Math.abs(b - 192) < 5; });
   (window as any).result = { workers };
 })().catch((e) => { (window as any).result = { error: e.message }; });
 `);
   put('tsconfig.json', JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, types: [], lib: ['ES2023', 'DOM', 'DOM.Iterable'] }, include: ['app.ts'] }));
   run('npm', ['install', '--silent', '--no-audit', '--no-fund'], here);
-  run('npx', ['tsc'], here); console.log('TypeScript: types are right');
+  run('npx', ['tsc'], here); console.log('TypeScript: the test app compiles');
   run('npx', ['vite', 'build', '--logLevel', 'warn', '--target', 'esnext'], here);
   const { chromium } = await import(join(app, 'node_modules/playwright-core/index.mjs'));
   const { createServer, preview } = await import(join(app, 'node_modules/vite/dist/node/index.js'));
@@ -132,24 +156,24 @@ const until = async (what: string, f: () => boolean) => { for (let i = 0; i < 20
       page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
       await page.goto(server.resolvedUrls.local[0]);
       let result;
-      try { result = await (await page.waitForFunction(() => window.result, null, { timeout: 15_000 })).jsonValue(); } catch { result = { error: 'nothing happened' }; }
+      try { result = await (await page.waitForFunction(() => window.result, null, { timeout: 15_000 })).jsonValue(); } catch (e) { result = { error: `no result from the test page: ${e.message}` }; }
       if (result.error || errors.length) throw new Error(`${name}: ${[result.error, ...errors].filter(Boolean).join('\n')}`);
-      if (!result.workers) throw new Error(`${name}: the JPEG picture came, but not from a worker`);
-      console.log(`Vite, ${name}: connects, and shows a Hextile picture and a JPEG picture from a worker`);
+      if (!result.workers) throw new Error(`${name}: the JPEG frame was not decoded in a worker`);
+      console.log(`Vite, ${name}: connected, drew a Hextile frame, and decoded a JPEG frame in a worker`);
       await page.close(); await server.close();
     }
   } finally { await browser.close(); }
 } catch (e) { stop(e.message); } finally { rmSync(app, { recursive: true, force: true }); }
 
 if (!publish) {
-  console.log(`\nReady in dist/npm. Nothing was published. To do that: scripts/publish-npm.sh ${version} --publish`);
+  console.log(`\nThe package is in dist/npm. To publish it: scripts/publish-npm.sh ${version} --publish`);
   process.exit(0);
 }
 step(`Publishing ${version} as ${channel}`);
 const there = read('npm', ['view', `${NAME}@${version}`, 'dist.integrity']);
-if (there.text === integrity) { console.log(`${NAME}@${version} is there already`); process.exit(0); }
-if (there.text) stop(`${NAME}@${version} is on npm with other contents. A version can't be replaced, so choose a new one.`);
-if (!there.ok && !there.error.includes('E404')) stop(`npm can't be asked about ${NAME}: ${there.error}`);
+if (there.text === integrity) { console.log(`${NAME}@${version} is already published with the same contents`); process.exit(0); }
+if (there.text) stop(`${NAME}@${version} is already published with different contents. Choose a new version.`);
+if (!there.ok && !there.error.includes('E404')) stop(`could not look up ${NAME} on npm: ${there.error}`);
 try { run('npm', ['publish', tarball, '--access', 'public', '--tag', channel, NO_BROWSER]); }
-catch { stop(`npm did not take ${NAME}@${version}; its reason is above. The same command again tries once more.`); }
-console.log(`\nPublished: https://www.npmjs.com/package/${NAME}\nTo mark the commit: git tag v${version} && git push origin v${version}`);
+catch { stop(`publishing ${NAME}@${version} failed. See npm's error above.`); }
+console.log(`\nPublished: https://www.npmjs.com/package/${NAME}\nTo tag this commit: git tag v${version} && git push origin v${version}`);
