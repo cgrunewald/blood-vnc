@@ -1,5 +1,6 @@
 """A window to look at: window.py NAME TITLE COLOUR X Y W H LOG. A text field above a coloured area; what happens goes to LOG.
-The right button copies a text and opens a menu that is a window of its own."""
+The right button copies a text and opens a menu that is a window of its own. SIGUSR1 makes it copy something as well."""
+import signal
 import sys
 import gi
 gi.require_version("Gdk", "3.0")
@@ -43,5 +44,14 @@ win.set_default_size(w, h)
 win.show_all()
 win.move(x, y)
 field.grab_focus()
+
+
+def copy():
+    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(f"secret of {name}", -1)
+    print("copied", file=out)
+    return True
+
+
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, copy)
 GLib.idle_add(lambda: print("up", file=out))
 Gtk.main()

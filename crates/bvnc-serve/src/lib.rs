@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod keys;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -68,7 +70,13 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
+/// Both systems put blue first.
+fn red_first(pixels: &mut [u8]) {
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]);
+}
+
 impl Picture {
+    #[cfg(target_os = "linux")]
     fn new(width: u16, height: u16) -> Picture {
         Picture { width, height, pixels: vec![0; width as usize * height as usize * 4] }
     }
@@ -78,6 +86,8 @@ impl Picture {
 trait Desk {
     /// What it looks like now, or nothing if that is as before. Fails when the window or the app is gone.
     fn look(&mut self) -> Result<Option<Picture>>;
+    /// Whether anyone sees it from now on.
+    fn watched(&mut self, _: bool) {}
     /// Does what a client did. Places are those of the last picture.
     fn act(&mut self, r: &Request) -> Result<()>;
     /// Text that was copied there since the last call.
@@ -88,20 +98,26 @@ trait Desk {
 pub fn list() -> Result<Vec<Window>> {
     #[cfg(target_os = "linux")]
     return x11::list();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return mac::list();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Err("not on this system yet".into())
 }
 
-fn open(what: &What) -> Result<Box<dyn Desk>> {
+fn open(what: &What, view_only: bool, rate: u32) -> Result<Box<dyn Desk>> {
+    let _ = (view_only, rate);
     #[cfg(target_os = "linux")]
     return Ok(Box::new(x11::X11::open(what)?));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(mac::Mac::open(what, view_only, rate)?));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = what;
         Err("not on this system yet".into())
     }
 }
 
+#[derive(Clone)]
 pub struct Options {
     pub what: What,
     pub password: Option<String>,
@@ -126,9 +142,19 @@ pub fn serve(listener: TcpListener, o: Options) -> Result<()> {
     if o.password.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err("without a password, listen on 127.0.0.1 only".into());
     }
-    let mut desk = open(&o.what)?;
+    let mut desk = open(&o.what, o.view_only, o.rate.max(1))?;
     let stage = Arc::new(Stage::default());
-    let first = desk.look()?.ok_or("there is no picture")?;
+    // A window that has just come up may not be ready.
+    let end = Instant::now() + Duration::from_secs(20);
+    let first = loop {
+        if let Some(p) = desk.look()? {
+            break p;
+        }
+        if Instant::now() > end {
+            return Err("there is no picture of it".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     *stage.picture.lock().unwrap() = (1, Arc::new(first));
     let (tell, told) = channel();
     let name = match &o.what {
@@ -162,7 +188,9 @@ fn run(desk: &mut dyn Desk, stage: &Stage, told: &Receiver<Request>, pace: Durat
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(e) => return Err(e.into()),
         }
-        next = Instant::now() + if stage.guests.load(Ordering::Relaxed) > 0 { pace } else { Duration::from_millis(250) };
+        let watched = stage.guests.load(Ordering::Relaxed) > 0;
+        desk.watched(watched);
+        next = Instant::now() + if watched { pace } else { Duration::from_millis(250) };
         if let Some(p) = desk.look()? {
             let mut now = stage.picture.lock().unwrap();
             *now = (now.0 + 1, Arc::new(p));

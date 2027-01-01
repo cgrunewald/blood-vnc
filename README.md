@@ -109,11 +109,37 @@ loop {
 
 `cargo run --example serve -- 127.0.0.1:5900 secret` is a screen to paint on.
 
-- **It does not capture the desktop.** You give it the pixels, and it gives you the input to act on.
+- **The library does not capture the desktop.** You give it the pixels, and it gives you the input to act on. `bvnc-serve` below does both.
 - **Security types:** None, VNC password
 - **Encodings:** Tight without JPEG, Hextile, Raw, in any true-colour pixel format
 - **Extensions:** desktop size, remote cursors, desktop name, QEMU key codes, UTF-8 clipboard
 - VNC passwords are weak: only 8 characters count, and nothing is encrypted. Listen on `127.0.0.1` and use a tunnel.
+
+### bvnc-serve: a display, one window or one app
+
+```sh
+bvnc-serve --list                              # what can be shown
+bvnc-serve --window "Invoice"                  # one window, by a part of its title or its id
+bvnc-serve --app Safari                        # all windows of an app
+bvnc-serve --display                           # everything, the default
+bvnc-serve --window Notes --app Safari         # two at once, on ports 5900 and 5901
+```
+
+It listens on `127.0.0.1:5900`. `BVNC_PASSWORD` or `--password-file` sets a password, which it insists on for any other address. `--view-only` lets clients only look.
+
+With `--window` and `--app`:
+
+- Clients see nothing else, not even what covers the window. Its menus and sheets are shown.
+- Clicks and keys reach nothing else. To be used, the window comes to the front, and the machine's own pointer moves.
+- Clients only get what that app copies.
+- When the window closes, the connection ends. While it is minimised, its last picture stays.
+
+| System | Needs |
+|---|---|
+| macOS 14+ | Screen Recording and Accessibility in System Settings > Privacy & Security. Once a month macOS asks again, on its screen. One copy can run at a time. |
+| Linux | X11 with Composite and XTEST. On Wayland it only sees windows of X11 programs. |
+
+Its tests run on an X server of their own; on a Mac they use the screen, so only with `BVNC_TEST_SCREEN=1`.
 
 ## Limitations
 

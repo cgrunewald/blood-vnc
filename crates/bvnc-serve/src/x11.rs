@@ -1,5 +1,5 @@
 //! X11: each window's own picture from the Composite extension, so that what covers it doesn't show.
-use crate::{Desk, Picture, Result, What, Window, keys};
+use crate::{Desk, Picture, Result, What, Window, keys, red_first};
 use blood_vnc::Request;
 use std::collections::HashMap;
 use x11rb::connection::Connection;
@@ -339,11 +339,17 @@ impl X11 {
         Ok(self.c.flush()?)
     }
 
+    /// Whether this window, which is often one that nobody sees, is of a program that is shown.
+    fn copies_for_us(&self, w: u32) -> bool {
+        let program = |w: u32| w & !self.c.setup().resource_id_mask;
+        self.what == What::Display || self.shown.iter().any(|s| program(s.window) == program(w))
+    }
+
     /// Answers programs that paste, and learns what was copied.
     fn events(&mut self) -> Result<()> {
         while let Some(e) = self.c.poll_for_event()? {
             match e {
-                Event::XfixesSelectionNotify(e) if e.owner != self.owner && e.owner != NONE => {
+                Event::XfixesSelectionNotify(e) if e.owner != self.owner && e.owner != NONE && self.copies_for_us(e.owner) => {
                     self.c.convert_selection(self.owner, self.atoms.CLIPBOARD, self.atoms.UTF8_STRING, self.atoms.BVNC, CURRENT_TIME)?;
                     self.c.flush()?;
                 }
@@ -385,7 +391,7 @@ impl Desk for X11 {
         if self.what == What::Display {
             let g = self.c.get_geometry(self.root)?.reply()?;
             p = Picture { width: g.width, height: g.height, pixels: self.grab(self.root, g.width, g.height)? };
-            swap(&mut p.pixels);
+            red_first(&mut p.pixels);
         } else {
             let all = self.targets()?;
             let main: Vec<&Shown> = match self.what {
@@ -407,7 +413,7 @@ impl Desk for X11 {
             for s in &all {
                 // It may close at any moment.
                 let Ok(mut data) = self.own(s) else { continue };
-                swap(&mut data);
+                red_first(&mut data);
                 lay(&mut p, &data, s.x - x, s.y - y, s.w.into());
             }
             self.shown = all;
@@ -436,11 +442,6 @@ impl Desk for X11 {
     fn copied(&mut self) -> Option<String> {
         self.copied.take()
     }
-}
-
-/// Blue first to red first.
-fn swap(px: &mut [u8]) {
-    px.chunks_exact_mut(4).for_each(|p| (p[0], p[2], p[3]) = (p[2], p[0], 255));
 }
 
 /// Puts a picture `w` wide at `x`, `y` of another, as far as it is inside.
