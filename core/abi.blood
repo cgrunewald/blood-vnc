@@ -315,11 +315,12 @@ pub fn abi_server_show(h: u64, fb: [u8]) -> u32 {
     if sent { 1 } else { 0 }
 }
 
-/// Bits: 1 the client waits for an update, 2 it draws the pointer itself, 4 the connection is over.
+/// Bits: 1 the client waits for an update, 2 it draws the pointer itself, 4 the connection is over,
+/// 8 there is something for it even if the screen is as it was.
 @export("bv_server_state")
 pub fn abi_server_state(h: u64) -> u32 {
     std.hot.with_box<Server, u32>(h) { s =>
-        (if s.waiting() { 1u32 } else { 0u32 }) | (if s.draws_cursor() { 2u32 } else { 0u32 }) | (if s.turn == Turn.Closed { 4u32 } else { 0u32 })
+        (if s.waiting() { 1u32 } else { 0u32 }) | (if s.draws_cursor() { 2u32 } else { 0u32 }) | (if s.turn == Turn.Closed { 4u32 } else { 0u32 }) | (if s.owes() { 8u32 } else { 0u32 })
     }
 }
 

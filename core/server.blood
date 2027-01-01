@@ -410,6 +410,11 @@ pub fn Server.draws_cursor(s: Server) -> bool { s.cursors != 0 }
 /// Whether the client waits for an update, so that `show` could send one.
 pub fn Server.waiting(s: Server) -> bool { s.turn == Turn.Ready && s.asked }
 
+/// Whether `show` has something for the client even if the screen is as it was.
+pub fn Server.owes(s: Server) -> bool {
+    s.waiting() && (s.stale.w > 0 || s.last.len() == 0 || s.resized || s.cursor_new || s.tell_keycodes || (s.renamed && s.names))
+}
+
 // ── The screen ────────────────────────────────────────────────────────────────────────────────
 
 /// Sends what has changed on the screen, if the client has asked. Returns whether it did. Before calling it, wait

@@ -435,6 +435,11 @@ impl Server {
         unsafe { ffi::bv_server_state(self.handle) & 1 != 0 }
     }
 
+    /// [`Server::show`] has something for the client even if the screen is as it was: you can skip it otherwise.
+    pub fn owes(&self) -> bool {
+        unsafe { ffi::bv_server_state(self.handle) & 8 != 0 }
+    }
+
     /// The client draws the pointer itself: see [`Server::set_cursor`]. Otherwise draw it into the screen.
     pub fn draws_cursor(&self) -> bool {
         unsafe { ffi::bv_server_state(self.handle) & 2 != 0 }

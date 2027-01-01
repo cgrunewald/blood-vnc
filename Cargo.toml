@@ -1,4 +1,4 @@
 [workspace]
-members = ["crates/blood-vnc"]
+members = ["crates/blood-vnc", "crates/bvnc-serve"]
 exclude = ["bench"]
 resolver = "2"

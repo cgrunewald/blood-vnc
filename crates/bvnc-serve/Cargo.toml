@@ -1,0 +1,12 @@
+[package]
+name = "bvnc-serve"
+version = "0.1.0"
+edition = "2024"
+description = "Shows a display, one window or one app to VNC clients"
+license = "MIT"
+
+[dependencies]
+blood-vnc = { path = "../blood-vnc" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["composite", "xfixes", "xtest"] }
