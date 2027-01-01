@@ -1,0 +1,6 @@
+/// Using the library from a Blood project: a dependency on `bv`, and std's network service.
+Package {
+    name: "bv.snapshot"
+    entry: "bv.snapshot.main"
+    deps: [Dep { name: "bv", source: .Path { path: "../../core" }, caps: [.Scheduler], allow_ffi: true }]
+}

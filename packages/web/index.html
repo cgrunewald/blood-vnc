@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blood-vnc</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-rows: auto 1fr; font: 15px/1.5 system-ui, sans-serif; background: #282828; color: #eee; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem .75rem; align-items: center; }
+  input, button { font: inherit; padding: .2rem .5rem; }
+  #url { flex: 1 1 14rem; min-width: 0; }
+  #screen { min-height: 0; overflow: hidden; }
+</style>
+<form>
+  <label for="url">Server</label>
+  <input id="url" name="url" value="ws://localhost:6080" spellcheck="false">
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="off">
+  <button>Connect</button>
+  <output id="state">Not connected</output>
+</form>
+<div id="screen"></div>
+<script type="module">
+  import RFB from './rfb.js';
+  const form = document.querySelector('form'), state = document.querySelector('#state');
+  let rfb = null;
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (rfb) { rfb.disconnect(); return; }
+    const password = form.password.value;
+    rfb = new RFB(document.querySelector('#screen'), form.url.value, password ? { credentials: { password } } : {});
+    rfb.scaleViewport = true;
+    state.value = 'Connecting…';
+    form.querySelector('button').textContent = 'Disconnect';
+    let why = 'Not connected';
+    rfb.addEventListener('connect', () => { state.value = 'Connected'; rfb.focus(); });
+    rfb.addEventListener('desktopname', (e) => { document.title = e.detail.name; });
+    rfb.addEventListener('credentialsrequired', () => { why = 'This server wants a password'; rfb.disconnect(); });
+    rfb.addEventListener('securityfailure', (e) => { why = e.detail.reason ?? 'The server refused'; });
+    rfb.addEventListener('disconnect', (e) => {
+      state.value = e.detail.clean || why !== 'Not connected' ? why : 'The connection was lost';
+      form.querySelector('button').textContent = 'Connect';
+      rfb = null;
+    });
+  });
+</script>

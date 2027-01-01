@@ -1,0 +1,100 @@
+/// `replay FILE [ROUNDS] [CHUNK] [THREADS]`: decodes a recording (see bench/CONTRACT.md) from memory, checks the final
+/// picture and prints the best time.
+namespace bv.dev.replay
+
+fn number(d: [u8], key: str) -> u64 {
+    let needle: str = "\"$key\":"
+    let at: u64 = std.bytes.find(d, 0, d.len(), needle) + needle.len()
+    let n: u64 = 0
+    while at < d.len() && d[at] == ' ' { at += 1 }
+    while at < d.len() && d[at] >= '0' && d[at] <= '9' {
+        n = n * 10 + (d[at] - '0').to_u64()
+        at += 1
+    }
+    n
+}
+
+pub fn hash(fb: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..fb.len() / 4 {
+        h = (h ^ (std.bytes.load_u32_le(fb, i * 4) & 0xffffff).to_u64()).wrapping_mul(0x100000001b3)
+    }
+    h
+}
+
+/// How far two pictures are apart: the mean and the largest difference of a colour.
+fn difference(a: [u8], b: [u8]) -> (u64, u64) {
+    let sum: u64 = 0
+    let most: u64 = 0
+    for i in 0..a.len() {
+        if i % 4 == 3 { continue }
+        let x: u64 = a[i].to_u64()
+        let y: u64 = b[i].to_u64()
+        let k: u64 = if x > y { x - y } else { y - x }
+        sum += k
+        if k > most { most = k }
+    }
+    (sum * 1000 / (a.len() / 4 * 3), most)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let a: Vec<str> = std.os.args()
+        let d: Vec<u8> = std.sys.Fs.read(a[0])?
+        let rounds: u64 = if a.len() > 1 { std.num.parse_u64(a[1])? } else { 5 }
+        let chunk: u64 = if a.len() > 2 { std.num.parse_u64(a[2])? } else { 65536 }
+        let threads: u64 = if a.len() > 3 { std.num.parse_u64(a[3])? } else { 1 }
+        let line: u64 = std.bytes.find_byte(d, 0, d.len(), '\n') + 1
+        let body: u64 = std.bytes.find_byte(d, line, d.len(), '\n') + 1
+        let head: [u8] = d[line..body]
+        let w: u64 = number(head, "width")
+        let h: u64 = number(head, "height")
+        let want: u64 = number(head, "updates")
+        let hello: Vec<u8> = []
+        hello.push_str("RFB 003.008\n")
+        hello.push_bytes([1u8, 1, 0, 0, 0, 0])
+        hello.push_u16_be(w.to_u16())
+        hello.push_u16_be(h.to_u16())
+        hello.push_bytes([32u8, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 0, 0, 0, 1, 'x'])
+        let best: u64 = std.u64.MAX
+        let sum: u64 = 0
+        let note: str = ""
+        let good: bool = false
+        for round in 0..rounds {
+            let s: bv.Session = bv.Session.new(bv.Options {})
+            s.threads = threads
+            let fb: Vec<u8> = []
+            s.feed(hello, mut fb)
+            fb = Vec.zeroed_u8(s.frame_bytes())
+            let t: u64 = std.perf.now_ns()
+            let at: u64 = body
+            while at < d.len() {
+                let end: u64 = std.num.min(at + chunk, d.len())
+                provide { std.tasks.PoolTasks } { s.feed_parallel(d[at..end], mut fb) }
+                while fb.len() != s.frame_bytes() {
+                    fb = Vec.zeroed_u8(s.frame_bytes())
+                    s.feed([], mut fb)
+                }
+                at = end
+            }
+            let e: u64 = std.perf.now_ns() - t
+            if e < best { best = e }
+            if round > 0 { continue }
+            sum = hash(fb)
+            good = s.updates == want && s.phase == bv.Phase.Ready
+            if !good { note = "updates ${s.updates} of $want, ${s.phase}" }
+            for ev in s.events { if ev.kind == bv.Kind.Failed { note.push(" "); note.push(std.text.from_utf8_lossy(ev.text)) } }
+            let reference: str = "${a[0][0..a[0].len() - 4]}.ref.rgbx"
+            if std.sys.Fs.exists(reference)? {
+                let (mean, most) = difference(fb, std.sys.Fs.read(reference)?)
+                note.push(" differs by $mean/1000 on average, $most at most")
+            }
+        }
+        let hex: Vec<u8> = []
+        hex.push_hex(sum, 16, std.enc.Case.Lower)
+        let digits: str = std.text.from_utf8(hex)?
+        let same: bool = std.bytes.find(head, 0, head.len(), digits) < head.len()
+        std.sys.Stdio.eprintln("${a[0]}: ${best / 1000} us, ${(d.len() - body) / 1000} kB, $want updates, hash $digits ${if same { "same" } else { "DIFFERENT" }} $note")
+        if good { 0 } else { 1 }
+    }
+}

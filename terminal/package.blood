@@ -1,0 +1,6 @@
+/// `bvnc`: a VNC viewer for terminals with the kitty graphics protocol.
+Package {
+    name: "bv.term"
+    entry: "bv.term.main"
+    deps: [Dep { name: "bv", source: .Path { path: "../core" }, caps: [.Scheduler], allow_ffi: true }]
+}

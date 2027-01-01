@@ -1,0 +1,256 @@
+/// Decoders for what is inside a rectangle. Each takes the bytes and paints into the framebuffer.
+namespace bv
+
+/// Results of a decoder that reads from a stream: the next position, or one of these.
+const SHORT: u64 = 0xffffffffffffffff
+const WRONG: u64 = 0xfffffffffffffffe
+
+// ── Hextile ───────────────────────────────────────────────────────────────────────────────────
+
+const HT_RAW: u8 = 1
+const HT_BACK: u8 = 2
+const HT_FORE: u8 = 4
+const HT_ANY: u8 = 8
+const HT_COLOURED: u8 = 16
+
+/// Paints one tile whose flags are `sub` and whose data starts at `from`. Returns the end of the data.
+@overflow(wrap)
+fn hextile(d: [u8], from: u64, sub: u8, mut fb: [u8], stride: u64, r: Rect, mut colours: [u32; 2]) -> u64 {
+    let at: u64 = from
+    let base: u64 = r.y * stride + r.x * 4
+    if (sub & HT_RAW) != 0 {
+        if d.len() - at < r.w * r.h * 4 { return SHORT }
+        for y in 0..r.h { row_from_rgbx(mut fb, base + y * stride, d, at + y * r.w * 4, r.w) }
+        return at + r.w * r.h * 4
+    }
+    let head: u64 = (if (sub & HT_BACK) != 0 { 4u64 } else { 0u64 }) + (if (sub & HT_FORE) != 0 { 4u64 } else { 0u64 })
+    let any: bool = (sub & HT_ANY) != 0
+    let coloured: bool = (sub & HT_COLOURED) != 0
+    let count: u64 = 0
+    let size: u64 = head
+    if any {
+        if d.len() - at < head + 1 { return SHORT }
+        count = d[at + head].to_u64()
+        size = head + 1 + count * (if coloured { 6u64 } else { 2u64 })
+    }
+    if d.len() - at < size { return SHORT }
+    if (sub & HT_BACK) != 0 {
+        colours[0] = std.bytes.load_u32_le(d, at) | OPAQUE
+        at += 4
+    }
+    if (sub & HT_FORE) != 0 {
+        colours[1] = std.bytes.load_u32_le(d, at) | OPAQUE
+        at += 4
+    }
+    fill_rect(mut fb, stride, r, colours[0])
+    if any { at += 1 }
+    let px: u32 = colours[1]
+    for _ in 0..count {
+        if coloured {
+            px = std.bytes.load_u32_le(d, at) | OPAQUE
+            at += 4
+        }
+        let xy: u64 = d[at].to_u64()
+        let wh: u64 = d[at + 1].to_u64()
+        at += 2
+        let x: u64 = xy >> 4
+        let y: u64 = xy & 15
+        let w: u64 = (wh >> 4) + 1
+        let h: u64 = (wh & 15) + 1
+        if x + w > r.w || y + h > r.h { return WRONG }
+        fill_rect(mut fb, stride, Rect { x: r.x + x, y: r.y + y, w, h }, px)
+    }
+    at
+}
+
+// ── ZRLE and TRLE ─────────────────────────────────────────────────────────────────────────────
+
+/// The palette of a tile, which TRLE may use again in the next one.
+pub struct Palette { colours: [u32; 128], n: u64 }
+
+/// Reads a run length: one more than the sum of its bytes, of which only the last is not 255.
+@inline
+@overflow(wrap)
+fn run_length(d: [u8], from: u64) -> (u64, u64) {
+    let at: u64 = from
+    let n: u64 = 1
+    while at < d.len() {
+        let b: u8 = d[at]
+        at += 1
+        n += b.to_u64()
+        if b != 255 { return (n, at) }
+    }
+    (0, SHORT)
+}
+
+/// Paints a run that goes on from pixel `i` of the tile, over as many rows as it needs.
+@inline
+@overflow(wrap)
+fn paint_run(mut fb: [u8], base: u64, stride: u64, w: u64, from_x: u64, from_row: u64, n: u64, px: u32) -> (u64, u64) {
+    let x: u64 = from_x
+    let row: u64 = from_row
+    let left: u64 = n
+    while left > 0 {
+        let k: u64 = if w - x < left { w - x } else { left }
+        fill_row(mut fb, base + row + x * 4, k, px)
+        left -= k
+        x += k
+        if x == w {
+            x = 0
+            row += stride
+        }
+    }
+    (x, row)
+}
+
+@overflow(wrap)
+fn zrle_tile(d: [u8], from: u64, mut fb: [u8], stride: u64, r: Rect, reuse: bool, mut pal: Palette) -> u64 {
+    let at: u64 = from
+    let len: u64 = d.len()
+    if at >= len { return SHORT }
+    let kind: u64 = d[at].to_u64()
+    at += 1
+    let base: u64 = r.y * stride + r.x * 4
+    let total: u64 = r.w * r.h
+    if kind == 0 {
+        if len - at < total * 3 { return SHORT }
+        for y in 0..r.h { row_from_rgb(mut fb, base + y * stride, d, at + y * r.w * 3, r.w) }
+        return at + total * 3
+    }
+    if kind == 1 {
+        if len - at < 3 { return SHORT }
+        fill_rect(mut fb, stride, r, rgb(d, at))
+        return at + 3
+    }
+    if kind == 128 {
+        let i: u64 = 0
+        let x: u64 = 0
+        let row: u64 = 0
+        while i < total {
+            if len - at < 4 { return SHORT }
+            let px: u32 = rgb(d, at)
+            let (n, next) = run_length(d, at + 3)
+            if next == SHORT { return SHORT }
+            at = next
+            if n > total - i { return WRONG }
+            let (nx, nr) = paint_run(mut fb, base, stride, r.w, x, row, n, px)
+            x = nx
+            row = nr
+            i += n
+        }
+        return at
+    }
+    let runs: bool = kind >= 128
+    let n: u64 = kind & 127
+    if kind == 127 || kind == 129 {
+        if !reuse || pal.n == 0 { return WRONG }
+    } else {
+        if !runs && n > 16 { return WRONG }
+        if len - at < n * 3 { return SHORT }
+        for i in 0..n { pal.colours[i] = rgb(d, at + i * 3) }
+        pal.n = n
+        at += n * 3
+    }
+    if !runs {
+        // Packed indices, each row starting on a byte. A reused palette may be too large to pack.
+        if pal.n > 16 || pal.n < 2 { return WRONG }
+        let shift: u64 = if pal.n == 2 { 0 } else if pal.n <= 4 { 1 } else { 2 }
+        let row_bytes: u64 = ((r.w << shift) + 7) >> 3
+        if len - at < row_bytes * r.h { return SHORT }
+        for y in 0..r.h {
+            let to: u64 = base + y * stride
+            let s: u64 = at + y * row_bytes
+            if shift == 0 { row_from_bits(mut fb, to, d, s, r.w, pal.colours[0], pal.colours[1]) }
+            else if shift == 1 {
+                for x in 0..r.w {
+                    let v: u64 = (d[s + (x >> 2)].to_u64() >> (6 - (x & 3) * 2)) & 3
+                    put(mut fb, to + x * 4, pal.colours[v & 127])
+                }
+            } else {
+                for x in 0..r.w {
+                    let v: u64 = (d[s + (x >> 1)].to_u64() >> (4 - (x & 1) * 4)) & 15
+                    put(mut fb, to + x * 4, pal.colours[v & 127])
+                }
+            }
+        }
+        return at + row_bytes * r.h
+    }
+    let i: u64 = 0
+    let x: u64 = 0
+    let row: u64 = 0
+    while i < total {
+        if at >= len { return SHORT }
+        let b: u64 = d[at].to_u64()
+        at += 1
+        if (b & 127) >= pal.n { return WRONG }
+        let px: u32 = pal.colours[b & 127]
+        if b < 128 {
+            put(mut fb, base + row + x * 4, px)
+            i += 1
+            x += 1
+            if x == r.w {
+                x = 0
+                row += stride
+            }
+            continue
+        }
+        let (n2, next) = run_length(d, at)
+        if next == SHORT { return SHORT }
+        at = next
+        if n2 > total - i { return WRONG }
+        let (nx, nr) = paint_run(mut fb, base, stride, r.w, x, row, n2, px)
+        x = nx
+        row = nr
+        i += n2
+    }
+    at
+}
+
+// ── Tight filters ─────────────────────────────────────────────────────────────────────────────
+
+@overflow(wrap)
+fn tight_copy(d: [u8], mut fb: [u8], stride: u64, r: Rect) {
+    let base: u64 = r.y * stride + r.x * 4
+    for y in 0..r.h { row_from_rgb(mut fb, base + y * stride, d, y * r.w * 3, r.w) }
+}
+
+@overflow(wrap)
+fn tight_palette(d: [u8], mut fb: [u8], stride: u64, r: Rect, pal: [u32; 256], n: u64) -> bool {
+    let base: u64 = r.y * stride + r.x * 4
+    if n == 2 {
+        let row: u64 = (r.w + 7) / 8
+        for y in 0..r.h { row_from_bits(mut fb, base + y * stride, d, y * row, r.w, pal[0], pal[1]) }
+        return true
+    }
+    // Entries past the palette are black, so an index needs no check of its own.
+    for y in 0..r.h {
+        let to: u64 = base + y * stride
+        let row: [u8] = d[y * r.w..(y + 1) * r.w]
+        for x in 0..r.w { put(mut fb, to + x * 4, pal[row[x].to_u64()]) }
+    }
+    true
+}
+
+/// Each colour is the difference to what its left, upper and upper left neighbours predict.
+@overflow(wrap)
+fn tight_gradient(d: [u8], mut fb: [u8], stride: u64, r: Rect) {
+    let base: u64 = r.y * stride + r.x * 4
+    for y in 0..r.h {
+        let to: u64 = base + y * stride
+        let s: u64 = y * r.w * 3
+        let left: [i32; 3] = [0i32; 3]
+        let corner: [i32; 3] = [0i32; 3]
+        for x in 0..r.w {
+            for c in 0u64..3u64 {
+                let up: i32 = if y == 0 { 0 } else { fb[to - stride + x * 4 + c].to_i32() }
+                let p: i32 = left[c] + up - corner[c]
+                let q: i32 = if p < 0 { 0 } else if p > 255 { 255 } else { p }
+                let v: i32 = (q + d[s + x * 3 + c].to_i32()) & 255
+                fb[to + x * 4 + c] = v.to_u8()
+                left[c] = v
+                corner[c] = up
+            }
+            fb[to + x * 4 + 3] = 255
+        }
+    }
+}

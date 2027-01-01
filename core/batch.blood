@@ -1,0 +1,530 @@
+/// Rectangles decoded on several threads. `Session` collects those that lie complete in its input and don't
+/// overlap: JPEG pictures, and Tight and ZRLE data. Pictures are independent. The others continue a zlib
+/// stream, which is cut where the server flushed it (see `Inflate.begin_unknown`).
+///
+/// Steps: threads decode units into memory of their own; the caller hands each stream's window from unit to
+/// unit; threads finish the units; threads paint, each a band of the framebuffer.
+namespace bv
+
+const MAX_JOBS: u64 = 256
+/// In pixels. Two 1920x1080 screens; it bounds the memory that waits to be painted.
+const MAX_AREA: u64 = 4147200
+/// Less than this is done before other threads have woken up: pixels, and bytes of input.
+const MIN_AREA: u64 = 8192
+const MIN_BYTES: u64 = 16384
+/// The same for zlib data alone: its units wait for each other's windows, so it takes more to gain by it.
+const MIN_ZLIB: u64 = 98304
+/// Bytes of input worth a unit of its own.
+const MIN_UNIT: u64 = 12288
+/// What a worker may hold on to between turns.
+const MAX_KEPT: u64 = 4194304
+const KEPT_UNITS: u64 = 3
+const BAND_ROWS: u64 = 32
+
+@derive(Copy, Eq)
+enum What { Jpeg, Tight, Zrle }
+
+/// The number of zlib streams that jobs use: Tight's four, and ZRLE's.
+const STREAMS: u64 = 5
+const ZRLE_STREAM: u64 = 4
+
+/// A rectangle whose data is at `from..to` of the input. The rest concerns zlib: the stream, whether it starts
+/// anew here, and for Tight the filter, the palette's place and length, and the size of the output.
+@derive(Copy)
+struct Job {
+    what: What, from: u64, to: u64, r: Rect
+    id: u64 = 0, stream: u64 = 0, fresh: bool = false, filter: u8 = 0, palette: u64 = 0, colours: u64 = 0, size: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Start { Pictures, Live, Fresh, Unknown }
+
+/// Jobs `order[first..end]`, for one unit.
+@derive(Copy)
+struct Plan { start: Start, stream: u64, first: u64, end: u64 }
+
+/// Where the output of a job is: in `pixels`, or for Tight in `z.out`.
+@derive(Copy)
+struct Place { job: u64, at: u64 }
+
+struct Unit {
+    plan: u64
+    z: Inflate
+    /// The part of the window that doesn't exist, when the stream is young.
+    pad: u64
+    pixels: Vec<u8>
+    used: u64
+    places: Vec<Place>
+    /// The job that was wrong. Later ones of the unit were not tried.
+    failed: Option<(u64, Fault)>
+    /// Follows a unit that failed.
+    dead: bool
+}
+
+fn Unit.new() -> Unit {
+    Unit { plan: 0, z: Inflate.new(), pad: 0, pixels: [], used: 0, places: [], failed: .None, dead: false }
+}
+
+struct Worker { jpeg: Jpeg, units: Vec<Unit>, busy: u64 }
+
+pub struct Batch {
+    collect: bool
+    /// The session stopped at a rectangle that must wait for these.
+    blocked: bool
+    jobs: Vec<Job>
+    bytes: u64
+    area: u64
+    /// Less zlib data than this is decoded on one thread. Tests lower it.
+    min_zlib: u64
+    /// Covers all jobs.
+    around: Rect
+    /// 256 colours for each job with a palette.
+    palettes: Vec<u32>
+    /// Streams that start anew after the jobs collected so far.
+    fresh: [bool; 5]
+    workers: Vec<Worker>
+    /// For pictures that the host decodes: their files, and how many jobs it has not taken yet.
+    data: Vec<u8>
+    waiting: u64
+    next_id: u64
+    sent: bool
+}
+
+fn Batch.new() -> Batch {
+    Batch {
+        collect: false, blocked: false, jobs: [], bytes: 0, area: 0, min_zlib: MIN_ZLIB, around: Rect { x: 0, y: 0, w: 0, h: 0 }
+        palettes: [], fresh: [false; 5], workers: [], data: [], waiting: 0, next_id: 0, sent: false
+    }
+}
+
+fn Batch.add(mut p: Batch, given: Job) {
+    let j: Job = given
+    if j.what != What.Jpeg {
+        j.fresh = p.fresh[j.stream]
+        p.fresh[j.stream] = false
+    }
+    p.around = if p.jobs.len() == 0 { j.r } else { p.around.cover(j.r) }
+    p.area += j.r.w * j.r.h
+    p.bytes += j.to - j.from
+    j.id = p.next_id
+    p.next_id += 1
+    p.waiting += 1
+    p.jobs.push(j)
+}
+
+fn Batch.uses(p: Batch, stream: u64) -> bool {
+    for j in p.jobs { if j.what != What.Jpeg && j.stream == stream { return true } }
+    false
+}
+
+fn Batch.full(p: Batch) -> bool { p.jobs.len() >= MAX_JOBS || p.area >= MAX_AREA }
+
+fn Rect.meets(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+fn Batch.touches(p: Batch, r: Rect) -> bool {
+    if !p.around.meets(r) { return false }
+    for j in p.jobs { if j.r.meets(r) { return true } }
+    false
+}
+
+fn colours_at(palettes: [u32], at: u64) -> [u32; 256] {
+    let t: [u32; 256] = [0u32; 256]
+    let from: [u32] = palettes[at..at + 256]
+    for i in 0u64..256u64 { t[i] = from[i] }
+    t
+}
+
+/// Whether the data ends with the empty block of a flush.
+fn flushed(d: [u8], j: Job) -> bool { j.to - j.from >= 4 && std.bytes.load_u32_le(d, j.to - 4) == 0xffff0000 }
+
+/// Decodes the collected rectangles and forgets them.
+fn Session.finish_batch(mut s: Session, d: [u8], mut fb: [u8], width: u64) needs { std.tasks.Tasks } fails { Fault } {
+    if s.batch.jobs.len() > 0 {
+        let jobs: Vec<Job> = std.mem.take(mut s.batch.jobs)
+        let pictures: bool = false
+        for j in jobs { if j.what == What.Jpeg { pictures = true } }
+        let few: bool = jobs.len() == 1 || if pictures { s.batch.area < MIN_AREA && s.batch.bytes < MIN_BYTES } else { s.batch.bytes < s.batch.min_zlib }
+        s.batch.area = 0
+        s.batch.bytes = 0
+        if few { for j in jobs { s.perform(j, d, mut fb)? } } else { s.spread(jobs, d, mut fb, width)? }
+        jobs.clear()
+        s.batch.jobs = move jobs
+        s.batch.palettes.clear()
+        s.batch.waiting = 0
+    }
+    for i in 0u64..4u64 {
+        if s.batch.fresh[i] { s.tight[i].reset() }
+        s.batch.fresh[i] = false
+    }
+}
+
+/// Does one job on the caller's thread.
+fn Session.perform(mut s: Session, j: Job, d: [u8], mut fb: [u8]) fails { Fault } {
+    let data: [u8] = d[j.from..j.to]
+    let stride: u64 = s.width * 4
+    match j.what {
+        .Jpeg => s.jpeg.decode(data, mut fb, stride, j.r)?
+        .Zrle => s.zrle_data(data, mut fb, j.r)?
+        .Tight => {
+            if j.fresh { s.tight[j.stream].reset() }
+            let pal: [u32; 256] = if j.filter == 1 { colours_at(s.batch.palettes, j.palette) } else { [OPAQUE; 256] }
+            s.tight_data(j.stream, data, j.size, mut fb, j.r, j.filter, pal, j.colours)?
+        }
+    }
+}
+
+/// Divides the jobs into units: pictures by amount, each stream where it was flushed.
+fn plan(jobs: [Job], d: [u8], width: u64, mut order: Vec<u64>) -> Vec<Plan> {
+    let plans: Vec<Plan> = []
+    for stream in 0..STREAMS + 1 {
+        let pictures: bool = stream == STREAMS
+        let first: u64 = order.len()
+        let total: u64 = 0
+        for i in 0..jobs.len() {
+            if pictures == (jobs[i].what == What.Jpeg) && (pictures || jobs[i].stream == stream) {
+                order.push(i)
+                total += jobs[i].to - jobs[i].from
+            }
+        }
+        if order.len() == first { continue }
+        // Pictures can be shared out finely; every cut in a stream costs a little.
+        let want: u64 = if pictures { total / (width * 3) } else { std.num.max(total / (width * 2), MIN_UNIT) }
+        let start: Start = if pictures { .Pictures } else if jobs[order[first]].fresh { .Fresh } else { .Live }
+        let have: u64 = 0
+        for k in first..order.len() {
+            let j: Job = jobs[order[k]]
+            if k > first {
+                let cut: bool = have + (j.to - j.from) / 2 >= want && (pictures || flushed(d, jobs[order[k - 1]]))
+                if cut || j.fresh {
+                    plans.push(Plan { start, stream, first, end: k })
+                    first = k
+                    have = 0
+                    start = if pictures { .Pictures } else if j.fresh { .Fresh } else { .Unknown }
+                }
+            }
+            have += j.to - j.from
+        }
+        plans.push(Plan { start, stream, first, end: order.len() })
+    }
+    plans
+}
+
+/// Readies the next free unit of the worker and returns its number.
+fn Worker.next_unit(mut w: Worker, i: u64) -> u64 {
+    if w.busy == w.units.len() { w.units.push(Unit.new()) }
+    let k: u64 = w.busy
+    w.busy += 1
+    w.units[k].plan = i
+    w.units[k].pad = 0
+    w.units[k].used = 0
+    w.units[k].places.clear()
+    w.units[k].failed = .None
+    w.units[k].dead = false
+    k
+}
+
+fn Session.stream(mut s: Session, i: u64, mut z: Inflate) {
+    if i == ZRLE_STREAM { std.mem.swap(mut s.zrle, mut z) } else { std.mem.swap(mut s.tight[i], mut z) }
+}
+
+fn Session.spread(mut s: Session, jobs: [Job], d: [u8], mut fb: [u8], width: u64) needs { std.tasks.Tasks } fails { Fault } {
+    let order: Vec<u64> = []
+    let plans: Vec<Plan> = plan(jobs, d, width, mut order)
+    let n: u64 = std.num.min(width, plans.len())
+    while s.batch.workers.len() < n {
+        s.batch.workers.push(Worker { jpeg: Jpeg.new(), units: [], busy: 0 })
+    }
+    let workers: Vec<Worker> = std.mem.take(mut s.batch.workers)
+    // Units that continue a stream as it is get the session's own decoder.
+    for i in 0..plans.len() {
+        if plans[i].start != Start.Live { continue }
+        let w: u64 = i % n
+        let k: u64 = workers[w].next_unit(i)
+        s.stream(plans[i].stream, mut workers[w].units[k].z)
+    }
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    std.tasks.par_for_chunks_mut(mut workers[0..n], 1) { _, mut w =>
+        for k in 0..w[0].busy { w[0].decode(k, plans[w[0].units[k].plan], jobs, order, d) }
+        while true {
+            let i: u64 = next.fetch_add(1, .Relaxed)
+            if i >= plans.len() { break }
+            if plans[i].start == Start.Live { continue }
+            let k: u64 = w[0].next_unit(i)
+            w[0].decode(k, plans[i], jobs, order, d)
+        }
+    }
+    // All units together, so that what follows can be shared out evenly.
+    let units: Vec<Unit> = []
+    let at: Vec<u64> = Vec.filled<u64>(plans.len(), 0)
+    for w in 0..n {
+        while workers[w].busy > 0 {
+            workers[w].busy -= 1
+            let u: Unit = workers[w].units.swap_remove(workers[w].busy) ?? Unit.new()
+            at[u.plan] = units.len()
+            units.push(move u)
+        }
+    }
+    let rest: bool = false
+    let window: Vec<u8> = []
+    for i in 0..plans.len() {
+        let p: Plan = plans[i]
+        if p.stream == ZRLE_STREAM { rest = true }
+        if p.start != Start.Unknown { continue }
+        rest = true
+        let before: view Unit = units[at[i - 1]]
+        let gone: bool = before.failed.is_some() || before.dead
+        let from: u64 = std.num.max(before.pad, if before.z.at > WINDOW { before.z.at - WINDOW } else { 0 })
+        window.clear()
+        window.push_bytes(before.z.out.view_of()[from..before.z.at])
+        if gone || before.z.at_rest() { units[at[i]].follow(gone, window, order[p.first]) } else {
+            // What looked like a flush was none. Go on from where the unit before really ended.
+            let z: Inflate = Inflate.new()
+            z.go_on(units[at[i - 1]].z, window)
+            units[at[i]].again(move z, p, jobs, order, d)
+        }
+    }
+    if rest {
+        let share: u64 = (units.len() + n - 1) / n
+        std.tasks.par_for_chunks_mut(mut units, share) { _, mut part =>
+            for k in 0..part.len() { part[k].complete(plans[part[k].plan], jobs) }
+        }
+    }
+    s.batch.paint(units, jobs, mut fb, s.width * 4)
+    // The first wrong rectangle counts, as when decoding in turn.
+    let first: Option<(u64, Fault)> = .None
+    for i in 0..plans.len() {
+        if units[at[i]].failed is .Some(f) {
+            let sooner: bool = match first { .Some(g) => f.0 < g.0, .None => true }
+            if sooner { first = .Some(f) }
+        }
+        // The last unit of a stream is where the stream goes on.
+        let last: bool = i + 1 == plans.len() || plans[i + 1].stream != plans[i].stream
+        if last && plans[i].start != Start.Pictures { s.stream(plans[i].stream, mut units[at[i]].z) }
+    }
+    // Kept for next time, unless it was an unusual batch.
+    while units.len() > 0 {
+        let u: Unit = units.swap_remove(units.len() - 1) ?? Unit.new()
+        let w: u64 = units.len() % n
+        if workers[w].units.len() < KEPT_UNITS && u.z.out.len() + u.pixels.len() <= MAX_KEPT { workers[w].units.push(move u) }
+    }
+    s.batch.workers = move workers
+    if first is .Some(f) { fail f.1 }
+}
+
+/// Step one: everything that can be done without the units before.
+fn Worker.decode(mut w: Worker, k: u64, p: Plan, jobs: [Job], order: [u64], d: [u8]) {
+    match p.start {
+        .Pictures | .Live => {}
+        .Fresh => w.units[k].z.reset()
+        .Unknown => w.units[k].z.begin_unknown()
+    }
+    if p.start == Start.Pictures { w.pictures(k, p, jobs, order, d) } else { w.units[k].inflate(p, jobs, order, d) }
+}
+
+fn Worker.pictures(mut w: Worker, k: u64, p: Plan, jobs: [Job], order: [u64], d: [u8]) {
+    for o in p.first..p.end {
+        let j: Job = jobs[order[o]]
+        let at: u64 = w.units[k].room(j.r)
+        let size: u64 = j.r.w * j.r.h * 4
+        try {
+            w.jpeg.decode(d[j.from..j.to], mut w.units[k].pixels[at..at + size], j.r.w * 4, Rect { x: 0, y: 0, w: j.r.w, h: j.r.h })?
+            w.units[k].places.push(Place { job: order[o], at })
+        } catch { e => {
+            w.units[k].failed = .Some((order[o], e))
+            return
+        } }
+    }
+}
+
+/// Room for the pixels of a rectangle.
+fn Unit.room(mut u: Unit, r: Rect) -> u64 {
+    let at: u64 = u.used
+    u.used = at + r.w * r.h * 4
+    if u.pixels.len() < u.used { u.pixels.resize_u8(u.used, 0u8) }
+    at
+}
+
+fn Unit.inflate(mut u: Unit, p: Plan, jobs: [Job], order: [u64], d: [u8]) {
+    if !u.z.marked { u.z.slide() }
+    for o in p.first..p.end {
+        let j: Job = jobs[order[o]]
+        try {
+            let at: u64 = u.z.more(d[j.from..j.to], if j.what == What.Tight { j.size } else { zrle_limit(j.r) })?
+            if j.what == What.Tight && u.z.at - at != j.size { fail Fault.Corrupt }
+            u.places.push(Place { job: order[o], at })
+        } catch { e => {
+            u.failed = .Some((order[o], e))
+            return
+        } }
+    }
+}
+
+/// Step two, in the stream's order: takes over the window that the unit before left.
+fn Unit.follow(mut u: Unit, gone: bool, window: [u8], job: u64) {
+    if gone {
+        u.dead = true
+        u.failed = .None
+        return
+    }
+    if u.failed.is_some() { return }
+    u.pad = WINDOW - window.len()
+    try { u.z.adopt(window)? } catch { e => { u.failed = .Some((job, e)) } }
+}
+
+/// Does the unit once more, from `z`.
+fn Unit.again(mut u: Unit, move z: Inflate, p: Plan, jobs: [Job], order: [u64], d: [u8]) {
+    u.z = move z
+    u.pad = 0
+    u.places.clear()
+    u.failed = .None
+    u.inflate(p, jobs, order, d)
+}
+
+/// Step three: the rest of the marks, and ZRLE's tiles.
+fn Unit.complete(mut u: Unit, p: Plan, jobs: [Job]) {
+    if u.dead { return }
+    if u.z.marked {
+        if u.failed.is_some() { return }
+        u.z.settle()
+    }
+    if p.stream != ZRLE_STREAM { return }
+    let palette: Palette = Palette { colours: [0u32; 128], n: 0 }
+    for i in 0..u.places.len() {
+        let j: Job = jobs[u.places[i].job]
+        let end: u64 = if i + 1 < u.places.len() { u.places[i + 1].at } else { u.z.at }
+        let at: u64 = u.room(j.r)
+        let size: u64 = j.r.w * j.r.h * 4
+        if !tiles_of(u.z.out.view_of()[u.places[i].at..end], mut u.pixels[at..at + size], j.r.w, j.r.h, mut palette) {
+            u.failed = .Some((u.places[i].job, Fault.Corrupt))
+            u.places.truncate(i)
+            return
+        }
+        u.places[i].at = at
+    }
+}
+
+/// All tiles of a ZRLE rectangle, into a picture of its size.
+fn tiles_of(src: [u8], mut px: [u8], w: u64, h: u64, mut pal: Palette) -> bool {
+    let whole: Rect = Rect { x: 0, y: 0, w, h }
+    let cols: u64 = (w + 63) / 64
+    let p: u64 = 0
+    for i in 0..cols * ((h + 63) / 64) {
+        p = zrle_tile(src, p, mut px, w * 4, tile_of(whole, 64, cols, i), false, mut pal)
+        if p == WRONG || p == SHORT { return false }
+    }
+    true
+}
+
+/// Step four. Bands are whole rows, so that each is a slice of its own.
+fn Batch.paint(b: Batch, units: [Unit], jobs: [Job], mut fb: [u8], stride: u64) needs { std.tasks.Tasks } {
+    let top: u64 = b.around.y
+    let end: u64 = top + b.around.h
+    let palettes: [u32] = b.palettes
+    if stride == 0 || end == top { return }
+    std.tasks.par_for_chunks_mut(mut fb[top * stride..end * stride], BAND_ROWS * stride) { i, mut band =>
+        let y0: u64 = top + i * BAND_ROWS
+        let y1: u64 = y0 + band.len() / stride
+        for u in units {
+            // Without its window, a unit has nothing to show.
+            if u.dead || u.z.marked && u.failed.is_some() { continue }
+            for p in u.places {
+                let j: Job = jobs[p.job]
+                let from: u64 = std.num.max(j.r.y, y0)
+                let to: u64 = std.num.min(j.r.y + j.r.h, y1)
+                if from >= to || j.r.w == 0 { continue }
+                let part: Rect = Rect { x: j.r.x, y: from - y0, w: j.r.w, h: to - from }
+                let skip: u64 = from - j.r.y
+                if j.what != What.Tight {
+                    let row: u64 = j.r.w * 4
+                    for y in 0..part.h {
+                        let at: u64 = (part.y + y) * stride + part.x * 4
+                        let src: u64 = p.at + (skip + y) * row
+                        let _ = std.slice.copy_bytes(mut band[at..at + row], u.pixels.view_of()[src..src + row])
+                    }
+                } else if j.filter == 1 {
+                    let row: u64 = if j.colours == 2 { (j.r.w + 7) / 8 } else { j.r.w }
+                    let _ = tight_palette(u.z.out.view_of()[p.at + skip * row..p.at + (skip + part.h) * row], mut band, stride, part,
+                        colours_at(palettes, j.palette), j.colours)
+                } else {
+                    let row: u64 = j.r.w * 3
+                    tight_copy(u.z.out.view_of()[p.at + skip * row..p.at + (skip + part.h) * row], mut band, stride, part)
+                }
+            }
+        }
+    }
+}
+
+// ── Pictures that the host decodes ────────────────────────────────────────────────────────────
+//
+// WebAssembly has one thread, but a page can start workers with a core of their own. With `outside` set, `feed`
+// goes on past pictures and stops only at something that needs their pixels (`blocked`). Events wait until every
+// picture before them is there.
+
+/// Pictures that the host has not taken yet: number, length of the file, width and height of each.
+pub fn Session.pictures_to_take(s: Session) -> Vec<(u64, u64, u64, u64)> {
+    let r: Vec<(u64, u64, u64, u64)> = []
+    for j in s.batch.jobs.view_of()[s.batch.jobs.len() - s.batch.waiting..s.batch.jobs.len()] { r.push((j.id, j.to - j.from, j.r.w, j.r.h)) }
+    r
+}
+
+/// Their files, one after another. From now on the host owes their pixels.
+pub fn Session.take_pictures(mut s: Session) -> Vec<u8> {
+    s.batch.waiting = 0
+    std.mem.take(mut s.batch.data)
+}
+
+/// Decodes them here instead.
+pub fn Session.keep_pictures(mut s: Session, mut fb: [u8]) {
+    let data: Vec<u8> = std.mem.take(mut s.batch.data)
+    while s.batch.waiting > 0 {
+        let j: Job = s.batch.jobs[s.batch.jobs.len() - s.batch.waiting]
+        s.batch.waiting -= 1
+        let good: bool = fb.len() == s.frame_bytes() && try { s.perform(j, data, mut fb)?; true } catch { _ => false }
+        s.picture_done(j.id, good)
+    }
+    data.clear()
+    s.batch.data = move data
+}
+
+/// Takes the pixels of a picture from the host. None mean that it was damaged.
+pub fn Session.put_picture(mut s: Session, id: u64, px: [u8], mut fb: [u8]) {
+    let r: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+    for j in s.batch.jobs { if j.id == id { r = j.r } }
+    let good: bool = r.w > 0 && px.len() == r.w * r.h * 4 && fb.len() == s.frame_bytes()
+    if good {
+        for y in 0..r.h {
+            let at: u64 = ((r.y + y) * s.width + r.x) * 4
+            let _ = std.slice.copy_bytes(mut fb[at..at + r.w * 4], px[y * r.w * 4..(y + 1) * r.w * 4])
+        }
+    }
+    s.picture_done(id, good)
+}
+
+fn Session.picture_done(mut s: Session, id: u64, good: bool) {
+    for i in 0..s.batch.jobs.len() {
+        let j: Job = s.batch.jobs[i]
+        if j.id != id { continue }
+        let _ = s.batch.jobs.try_remove(i)
+        s.batch.area -= j.r.w * j.r.h
+        s.batch.bytes -= j.to - j.from
+        if good {
+            // Whether this makes a frame was settled when the picture came.
+            let painted: bool = s.painted
+            s.touch(j.r)
+            s.painted = painted
+        }
+        break
+    }
+    if !good && s.phase != Phase.Closed { s.fault("Corrupt") }
+}
+
+/// How many events may be handled now.
+pub fn Session.events_ready(s: Session) -> u64 {
+    if s.batch.jobs.len() == 0 || !s.outside { return s.events.len() }
+    let first: u64 = s.batch.jobs[0].id
+    let n: u64 = 0
+    while n < s.events.len() && s.events[n].after <= first { n += 1 }
+    n
+}

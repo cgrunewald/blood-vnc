@@ -1,0 +1,319 @@
+/// Reads what a terminal sends: keys (kitty's keyboard protocol or the old codes), the mouse, pastes and
+/// answers to graphics commands.
+namespace bv
+
+@derive(Copy, Eq, Show)
+pub enum Input {
+    /// `a` is the keysym, `b` 1 when pressed, `c` the modifiers: 1 shift, 2 alt, 4 control, 8 super.
+    Key
+    /// The pointer is at `a`, `b`, in pixels if `pixels` is set and in cells from 0 otherwise. `c` has the buttons.
+    Mouse
+    /// The text was pasted.
+    Paste
+    /// The terminal finished graphics command for image `a`; `b` is 1 if it worked.
+    Drawn
+    /// The terminal's own attributes: it has answered everything asked before.
+    Attributes
+}
+
+pub struct TermEvent { pub kind: Input, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0, pub text: Vec<u8> = [] }
+
+@derive(Copy)
+struct Held { code: u64, sym: u32 }
+
+pub struct Terminal {
+    pub events: Vec<TermEvent>
+    /// Mouse positions are pixels (mode 1016).
+    pub pixels: bool
+    /// Keys report their release (kitty's protocol).
+    pub releases: bool
+    buf: Vec<u8>
+    held: Vec<Held>
+    buttons: u32
+    pasting: bool
+    paste: Vec<u8>
+}
+
+pub fn Terminal.new() -> Terminal {
+    Terminal { events: [], pixels: false, releases: false, buf: [], held: [], buttons: 0, pasting: false, paste: [] }
+}
+
+/// What to send a terminal so that it reports everything, and what undoes that.
+pub const TERM_START: str = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[2J\u{1b}[>27u\u{1b}[?u\u{1b}[?1003h\u{1b}[?1006h\u{1b}[?1016h\u{1b}[?1016$$p\u{1b}[?2004h"
+pub const TERM_STOP: str = "\u{1b}[?2004l\u{1b}[?1016l\u{1b}[?1006l\u{1b}[?1003l\u{1b}[<u\u{1b}[?25h\u{1b}[?1049l"
+
+/// The X11 keysym of a character.
+pub fn keysym_of(c: u32) -> u32 {
+    if c >= 32 && c < 127 || c >= 160 && c < 256 { return c }
+    match c {
+        8 | 127 => 0xff08
+        9 => 0xff09
+        10 | 13 => 0xff0d
+        27 => 0xff1b
+        _ => 0x1000000 | c
+    }
+}
+
+/// Keysyms of kitty's key numbers from 57358.
+const SPECIAL_KEYS: [u16; 97] = [
+    0xffe5, 0xff14, 0xff7f, 0xff61, 0xff13, 0xff67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    0xffca, 0xffcb, 0xffcc, 0xffcd, 0xffce, 0xffcf, 0xffd0, 0xffd1, 0xffd2, 0xffd3, 0xffd4, 0xffd5, 0xffd6, 0xffd7
+    0xffd8, 0xffd9, 0xffda, 0xffdb, 0xffdc, 0xffdd, 0xffde, 0xffdf, 0xffe0
+    0xffb0, 0xffb1, 0xffb2, 0xffb3, 0xffb4, 0xffb5, 0xffb6, 0xffb7, 0xffb8, 0xffb9, 0xffae, 0xffaf, 0xffaa, 0xffad, 0xffab, 0xff8d, 0xffbd, 0xffac
+    0xff96, 0xff98, 0xff97, 0xff99, 0xff9a, 0xff9b, 0xff95, 0xff9c, 0xff9e, 0xff9f, 0xff9d
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    0xffe1, 0xffe3, 0xffe9, 0xffeb, 0xffed, 0xffe7, 0xffe2, 0xffe4, 0xffea, 0xffec, 0xffee, 0xffe8, 0xfe03, 0xfe11
+]
+
+/// `CSI number ~`.
+fn tilde_key(n: u64) -> u32 {
+    match n {
+        1 | 7 => 0xff50
+        2 => 0xff63
+        3 => 0xffff
+        4 | 8 => 0xff57
+        5 => 0xff55
+        6 => 0xff56
+        11 => 0xffbe
+        12 => 0xffbf
+        13 => 0xffc0
+        14 => 0xffc1
+        15 => 0xffc2
+        17 => 0xffc3
+        18 => 0xffc4
+        19 => 0xffc5
+        20 => 0xffc6
+        21 => 0xffc7
+        23 => 0xffc8
+        24 => 0xffc9
+        57427 => 0xff9d
+        _ => 0
+    }
+}
+
+/// `CSI 1 letter` and `SS3 letter`.
+fn letter_key(c: u8) -> u32 {
+    match c {
+        'A' => 0xff52
+        'B' => 0xff54
+        'C' => 0xff53
+        'D' => 0xff51
+        'E' => 0xff9d
+        'F' => 0xff57
+        'H' => 0xff50
+        'P' => 0xffbe
+        'Q' => 0xffbf
+        'R' => 0xffc0
+        'S' => 0xffc1
+        _ => 0
+    }
+}
+
+/// Takes bytes from the terminal and appends to `events`.
+pub fn Terminal.feed(mut t: Terminal, data: [u8]) {
+    t.buf.push_bytes(data)
+    let b: Vec<u8> = std.mem.take(mut t.buf)
+    let at: u64 = 0
+    while at < b.len() {
+        let n: u64 = t.one(b.view_of()[at..b.len()])
+        if n == 0 { break }
+        at += n
+    }
+    b.consume(at)
+    // An escape alone is the key: a code would have arrived whole.
+    if b.len() == 1 && b[0] == 27 && !t.pasting {
+        t.tap(0xff1b, 0)
+        b.clear()
+    }
+    // Nothing legitimate is this long.
+    if b.len() > 65536 { b.clear() }
+    t.buf = move b
+}
+
+/// Reads one item and returns its length, or 0 if it is cut off.
+fn Terminal.one(mut t: Terminal, b: [u8]) -> u64 {
+    if t.pasting {
+        let end: u64 = std.bytes.find(b, 0, b.len(), "\u{1b}[201~")
+        if end == b.len() {
+            // Keep back what may be the start of the end.
+            let sure: u64 = if b.len() > 6 { b.len() - 6 } else { 0 }
+            t.paste.push_bytes(b[0..sure])
+            return sure
+        }
+        t.paste.push_bytes(b[0..end])
+        t.pasting = false
+        let text: Vec<u8> = std.mem.take(mut t.paste)
+        t.events.push(TermEvent { kind: .Paste, text: move text })
+        return end + 6
+    }
+    let c: u8 = b[0]
+    if c != 27 {
+        let n: u64 = if c < 128 { 1 } else if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+        if b.len() < n { return 0 }
+        if c < 32 && c != 9 && c != 13 && c != 8 && c != 10 {
+            // Control and a letter, or one of the signs after `z`.
+            let sym: u32 = if c == 0 { 32 } else if c <= 26 { c.to_u32() + 96 } else { c.to_u32() + 64 }
+            t.press(0xffe3, 4, true)
+            t.tap(sym, 4)
+            t.press(0xffe3, 0, false)
+            return 1
+        }
+        let v: u32 = if n == 1 { c.to_u32() } else { c.to_u32() & (127u32 >> n.to_u32()) }
+        for i in 1..n { v = (v << 6) | (b[i].to_u32() & 63) }
+        t.tap(keysym_of(v), 0)
+        return n
+    }
+    if b.len() < 2 { return 0 }
+    match b[1] {
+        '[' => t.control(b)
+        'O' => {
+            if b.len() < 3 { return 0 }
+            let k: u32 = letter_key(b[2])
+            if k != 0 { t.tap(k, 0) }
+            3
+        }
+        '_' | 'P' | ']' | '^' => {
+            let end: u64 = std.bytes.find(b, 2, b.len(), "\u{1b}\\")
+            if end == b.len() { return 0 }
+            if b[1] == '_' && b.len() > 3 && b[2] == 'G' { t.graphics(b[3..end]) }
+            end + 2
+        }
+        _ => {
+            // Alt and a key, the old way.
+            t.press(0xffe9, 2, true)
+            let n: u64 = if b[1] == 27 { t.tap(0xff1b, 2); 1 } else { t.one(b[1..b.len()]) }
+            t.press(0xffe9, 0, false)
+            n + 1
+        }
+    }
+}
+
+fn Terminal.press(mut t: Terminal, sym: u32, mods: u32, down: bool) {
+    t.events.push(TermEvent { kind: .Key, a: sym, b: if down { 1 } else { 0 }, c: mods })
+}
+
+fn Terminal.tap(mut t: Terminal, sym: u32, mods: u32) {
+    t.press(sym, mods, true)
+    t.press(sym, mods, false)
+}
+
+/// `i=31,p=1;OK`
+fn Terminal.graphics(mut t: Terminal, b: [u8]) {
+    let semi: u64 = std.bytes.find_byte(b, 0, b.len(), ';')
+    let id: u64 = 0
+    let at: u64 = std.bytes.find(b, 0, semi, "i=")
+    if at < semi {
+        at += 2
+        while at < semi && b[at] >= '0' && b[at] <= '9' && id < 0x100000000 {
+            id = id * 10 + (b[at] - '0').to_u64()
+            at += 1
+        }
+    }
+    let ok: bool = b.len() >= semi + 3 && b[semi + 1] == 'O' && b[semi + 2] == 'K'
+    t.events.push(TermEvent { kind: .Drawn, a: id.to_u32(), b: if ok { 1 } else { 0 } })
+}
+
+/// Reads `ESC [` and what follows.
+fn Terminal.control(mut t: Terminal, b: [u8]) -> u64 {
+    let end: u64 = 2
+    while end < b.len() && b[end] < 0x40 { end += 1 }
+    if end == b.len() { return 0 }
+    let last: u8 = b[end]
+    let mark: u8 = if b[2] >= '<' && b[2] <= '?' { b[2] } else { 0 }
+    // Up to 4 fields of up to 3 parts.
+    let v: [u64; 12] = [0u64; 12]
+    let field: u64 = 0
+    let part: u64 = 0
+    for i in (if mark != 0 { 3u64 } else { 2u64 })..end {
+        let c: u8 = b[i]
+        if c == ';' {
+            field += 1
+            part = 0
+        } else if c == ':' { part += 1 }
+        else if c >= '0' && c <= '9' && field < 4 && part < 3 && v[field * 3 + part] < 100000000 {
+            v[field * 3 + part] = v[field * 3 + part] * 10 + (c - '0').to_u64()
+        }
+    }
+    let n: u64 = end + 1
+    if mark == '<' {
+        if last == 'M' || last == 'm' { t.mouse(v[0], v[3], v[6], last == 'M') }
+        return n
+    }
+    if mark == '?' {
+        if last == 'u' && v[0] != 0 { t.releases = true }
+        if last == 'c' { t.events.push(TermEvent { kind: .Attributes }) }
+        if last == 'y' && v[0] == 1016 && (v[3] == 1 || v[3] == 3) { t.pixels = true }
+        return n
+    }
+    if mark != 0 { return n }
+    if last == '~' && v[0] == 200 {
+        t.pasting = true
+        t.paste.clear()
+        return n
+    }
+    let mods: u32 = if v[3] > 0 { (v[3] - 1).to_u32() } else { 0 }
+    let what: u64 = v[4]
+    let code: u64 = v[0]
+    let sym: u32 = 0
+    if last == '~' { sym = tilde_key(code) }
+    else if last == 'Z' {
+        t.press(0xffe1, 1, true)
+        t.tap(0xff09, 1)
+        t.press(0xffe1, 0, false)
+        return n
+    }
+    else if last == 'u' {
+        // The text says which character it was; without any, the key and shift do.
+        if v[6] != 0 { sym = keysym_of(v[6].to_u32()) }
+        else if code >= 57358 && code < 57455 { sym = SPECIAL_KEYS[code - 57358].to_u32() }
+        else if (mods & 1) != 0 && v[1] != 0 { sym = keysym_of(v[1].to_u32()) }
+        else if code != 0 { sym = keysym_of(code.to_u32()) }
+    } else {
+        sym = letter_key(last)
+        code = 100000 + last.to_u64()
+    }
+    if last == '~' { code += 200000 }
+    if sym == 0 { return n }
+    let shown: u32 = mods & 15
+    if what == 0 && !t.releases {
+        t.legacy_mods(shown, true)
+        t.tap(sym, shown)
+        t.legacy_mods(shown, false)
+        return n
+    }
+    // A release names the key only, so remember which keysym its press had.
+    let i: u64 = 0
+    while i < t.held.len() && t.held[i].code != code { i += 1 }
+    if what == 3 {
+        if i < t.held.len() {
+            sym = t.held[i].sym
+            let _ = t.held.try_remove(i)
+        }
+        t.press(sym, shown, false)
+    } else {
+        if i == t.held.len() { t.held.push(Held { code, sym }) }
+        t.press(t.held[i].sym, shown, true)
+    }
+    n
+}
+
+fn Terminal.legacy_mods(mut t: Terminal, mods: u32, down: bool) {
+    if (mods & 1) != 0 { t.press(0xffe1, mods, down) }
+    if (mods & 2) != 0 { t.press(0xffe9, mods, down) }
+    if (mods & 4) != 0 { t.press(0xffe3, mods, down) }
+    if (mods & 8) != 0 { t.press(0xffeb, mods, down) }
+}
+
+fn Terminal.mouse(mut t: Terminal, code: u64, x: u64, y: u64, down: bool) {
+    let px: u32 = (if x > 0 { x - 1 } else { 0u64 }).to_u32()
+    let py: u32 = (if y > 0 { y - 1 } else { 0u64 }).to_u32()
+    let low: u64 = code & 3
+    if (code & 64) != 0 {
+        // Each step of the wheel is a button pressed and released.
+        t.events.push(TermEvent { kind: .Mouse, a: px, b: py, c: t.buttons | (8u32 << low.to_u32()) })
+    } else if (code & 32) == 0 {
+        let bit: u32 = if (code & 128) != 0 { 128u32 << low.to_u32() } else if low == 3 { 0 } else { 1u32 << low.to_u32() }
+        t.buttons = if down { t.buttons | bit } else { t.buttons & ~bit }
+    }
+    t.events.push(TermEvent { kind: .Mouse, a: px, b: py, c: t.buttons })
+}

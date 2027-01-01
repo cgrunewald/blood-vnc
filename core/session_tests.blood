@@ -1,0 +1,528 @@
+namespace bv
+
+fn pack(parts: [Vec<u8>]) -> Vec<u8> {
+    let r: Vec<u8> = []
+    for p in parts { r.push_bytes(p) }
+    r
+}
+
+/// What a server says first: version, one security type, and a desktop called `hi`.
+fn hello(w: u16, h: u16) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_str("RFB 003.008\n")
+    b.push_bytes([1u8, 1, 0, 0, 0, 0])
+    b.push_u16_be(w)
+    b.push_u16_be(h)
+    b.push_bytes([32u8, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 0, 0, 0, 2, 'h', 'i'])
+    b
+}
+
+fn update(rects: [Vec<u8>]) -> Vec<u8> {
+    let b: Vec<u8> = [0u8, 0]
+    b.push_u16_be(rects.len().to_u16())
+    for r in rects { b.push_bytes(r) }
+    b
+}
+
+fn rect_head(x: u16, y: u16, w: u16, h: u16, enc: i32, body: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u16_be(x)
+    b.push_u16_be(y)
+    b.push_u16_be(w)
+    b.push_u16_be(h)
+    b.push_u32_be(enc.to_u32())
+    b.push_bytes(body)
+    b
+}
+
+fn joined(w: u16, h: u16) -> Session {
+    let s: Session = Session.new(Options {})
+    let none: Vec<u8> = []
+    s.feed(hello(w, h), mut none)
+    s.out.clear()
+    s.events.clear()
+    s
+}
+
+fn at(fb: [u8], w: u64, x: u64, y: u64) -> u32 { std.bytes.load_u32_le(fb, (y * w + x) * 4) }
+
+test "handshake, one byte at a time" {
+    let s: Session = Session.new(Options {})
+    let none: Vec<u8> = []
+    for b in hello(4, 2) { s.feed([b], mut none) }
+    assert s.phase == Phase.Ready
+    assert s.width == 4 && s.height == 2
+    assert s.events[0].kind == Kind.Connected
+    assert s.events[0].text == [104u8, 105]
+    assert s.out.view_of()[0..14] == b"RFB 003.008\n\x01\x01"
+}
+
+test "version 3.3 chooses the security itself" {
+    let s: Session = Session.new(Options {})
+    let none: Vec<u8> = []
+    s.feed(b"RFB 003.003\n\x00\x00\x00\x01", mut none)
+    assert s.phase == Phase.Init
+    assert s.out.view_of() == b"RFB 003.003\n\x01"
+}
+
+test "password asked for when missing" {
+    let s: Session = Session.new(Options {})
+    let none: Vec<u8> = []
+    s.feed(b"RFB 003.008\n\x01\x02", mut none)
+    s.feed([0u8; 16], mut none)
+    assert s.phase == Phase.Waiting
+    assert s.events[0].kind == Kind.Credentials
+    s.out.clear()
+    s.credentials([], b"secret")
+    assert s.out.len() == 16
+    assert s.phase == Phase.Result
+    s.feed(b"\x00\x00\x00\x01\x00\x00\x00\x02no", mut none)
+    assert s.events[1].kind == Kind.Refused
+    assert s.events[1].text.view_of() == b"no"
+}
+
+test "raw, copy, rre and resize" {
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    let px: [u8; 8] = [1u8, 2, 3, 0, 4, 5, 6, 0]
+    s.feed(update([rect_head(0, 0, 2, 1, 0, px), rect_head(1, 1, 2, 1, 1, [0u8, 0, 0, 0])]), mut fb)
+    assert at(fb, 4, 0, 0) == 0xff030201
+    assert at(fb, 4, 1, 1) == 0xff030201
+    assert at(fb, 4, 2, 1) == 0xff060504
+    assert s.updates == 1
+    s.feed(update([rect_head(0, 0, 4, 2, 2, [0u8, 0, 0, 1, 9, 9, 9, 0, 7, 7, 7, 0, 0, 3, 0, 1, 0, 1, 0, 1])]), mut fb)
+    assert at(fb, 4, 0, 0) == 0xff090909
+    assert at(fb, 4, 3, 1) == 0xff070707
+    s.events.clear()
+    // A resize holds back what follows until the framebuffer fits.
+    s.feed(pack([update([rect_head(0, 0, 1, 1, -223, [])]), update([rect_head(0, 0, 1, 1, 0, [5u8, 5, 5, 0])])]), mut fb)
+    assert s.updates == 3
+    let small: Vec<u8> = Vec.zeroed_u8(4)
+    s.feed([], mut small)
+    assert s.updates == 4
+    assert at(small, 1, 0, 0) == 0xff050505
+}
+
+test "tight fill, palette and short data" {
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    s.feed(update([rect_head(0, 0, 4, 2, 7, [0x80u8, 1, 2, 3])]), mut fb)
+    assert at(fb, 4, 3, 1) == 0xff030201
+    s.feed(update([rect_head(0, 0, 4, 2, 7, [0x40u8, 1, 1, 0, 0, 0, 255, 255, 255, 0x50, 0xa0])]), mut fb)
+    assert at(fb, 4, 0, 0) == 0xff000000
+    assert at(fb, 4, 1, 0) == 0xffffffff
+    assert at(fb, 4, 0, 1) == 0xffffffff
+    // Gradient: 10, then nothing added, so each pixel repeats the first.
+    s.feed(update([rect_head(0, 0, 3, 1, 7, [0x40u8, 2, 10, 20, 30, 0, 0, 0, 1, 0, 0])]), mut fb)
+    assert at(fb, 4, 1, 0) == 0xff1e140a
+    assert at(fb, 4, 2, 0) == 0xff1e140b
+}
+
+test "trle reuses its palette" {
+    let s: Session = joined(32, 1)
+    let fb: Vec<u8> = Vec.zeroed_u8(128)
+    let body: [u8; 15] = [2u8, 1, 1, 1, 2, 2, 2, 0x55, 0x55, 129, 0x81, 14, 0, 0, 0]
+    // 16 pixels packed, then 15 of colour 1 and one of colour 0.
+    s.feed(update([rect_head(0, 0, 32, 1, 15, body[0..13])]), mut fb)
+    assert s.updates == 1
+    assert at(fb, 32, 0, 0) == 0xff010101
+    assert at(fb, 32, 1, 0) == 0xff020202
+    assert at(fb, 32, 30, 0) == 0xff020202
+    assert at(fb, 32, 31, 0) == 0xff010101
+}
+
+test "rectangles outside the screen are refused" {
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    s.feed(update([rect_head(3, 0, 2, 1, 0, [0u8; 8])]), mut fb)
+    assert s.phase == Phase.Closed
+}
+
+test "a huge desktop is refused" {
+    assert joined(65535, 65535).phase == Phase.Closed
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    s.feed(update([rect_head(0, 0, 65535, 65535, -223, [])]), mut fb)
+    assert s.phase == Phase.Closed
+    assert s.frame_bytes() <= 32
+}
+
+test "random bytes never trap" (seed: u64) {
+    let x: u64 = seed * 7919 + 12345
+    for _ in 0..400 {
+        let s: Session = joined(64, 64)
+        let fb: Vec<u8> = Vec.zeroed_u8(64 * 64 * 4)
+        let junk: Vec<u8> = []
+        for _ in 0..200 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            junk.push_byte((x >> 40).to_u8())
+        }
+        for enc in [0i32, 1, 2, 4, 5, 6, 7, 8, 15, 16, -239, -240, -314, -308, -307] {
+            // Lengths that the junk would make huge are kept small.
+            if enc == 6 || enc == 16 {
+                junk[0] = 0
+                junk[1] = 0
+                junk[2] = 0
+                junk[4] = 0x78
+                junk[5] = 0x01
+            }
+            s.feed(update([rect_head(1, 2, 60, 50, enc, junk)]), mut fb)
+            if s.phase == Phase.Closed { s = joined(64, 64) }
+        }
+    }
+}
+
+test "fences are answered, streaming starts" {
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    s.feed(b"\xf8\x00\x00\x00\x80\x00\x00\x03\x02ab", mut fb)
+    assert s.out.view_of() == b"\xf8\x00\x00\x00\x00\x00\x00\x03\x02ab"
+    s.out.clear()
+    s.feed([150u8], mut fb)
+    assert s.out.view_of() == [150u8, 1, 0, 0, 0, 0, 0, 4, 0, 2]
+}
+
+test "extended clipboard both ways" {
+    let s: Session = joined(4, 2)
+    let fb: Vec<u8> = Vec.zeroed_u8(32)
+    s.feed(b"\x03\x00\x00\x00\xff\xff\xff\xf8\x1f\x00\x00\x01\x00\x00\x00\x00", mut fb)
+    assert (s.abilities & CAN_CLIPBOARD) != 0
+    s.set_clipboard(b"a\nb")
+    s.out.clear()
+    s.feed(b"\x03\x00\x00\x00\xff\xff\xff\xfc\x02\x00\x00\x01", mut fb)
+    // Feed our own answer back as if it were the server's.
+    let ours: Vec<u8> = std.mem.take(mut s.out)
+    ours[0] = 3
+    s.events.clear()
+    s.feed(ours, mut fb)
+    assert s.events[0].kind == Kind.Clipboard
+    assert s.events[0].text.view_of() == b"a\nb"
+}
+
+test "keys from the terminal" {
+    let t: Terminal = Terminal.new()
+    t.feed(b"\x1b[?27u")
+    assert t.releases
+    t.feed(b"\x1b[97;2:1;65u\x1b[97;1:3u")
+    assert t.events[0].a == 65 && t.events[0].b == 1
+    assert t.events[1].a == 65 && t.events[1].b == 0
+    t.events.clear()
+    t.feed(b"\x1b[57441;2:1u\x1b[57376u\x1b[1;5D\x1b[3;1:3~")
+    assert t.events[0].a == 0xffe1
+    assert t.events[1].a == 0xffca
+    assert t.events[2].a == 0xff51 && t.events[2].c == 4
+    assert t.events[3].a == 0xffff && t.events[3].b == 0
+    t.events.clear()
+    // Cut in the middle.
+    t.feed(b"\x1b[<0;1")
+    t.feed(b"1;21M\x1b[<64;5;6M\x1b[<0;11;21m")
+    assert t.events[0].kind == Input.Mouse && t.events[0].a == 10 && t.events[0].b == 20 && t.events[0].c == 1
+    assert t.events[1].c == 9
+    assert t.events[2].c == 1
+    assert t.events[3].c == 0
+    t.events.clear()
+    t.feed(b"\x1b_Gi=31;OK\x1b\\\x1b[200~hi\x1b[201~")
+    assert t.events[0].kind == Input.Drawn && t.events[0].a == 31 && t.events[0].b == 1
+    assert t.events[1].text.view_of() == b"hi"
+}
+
+test "keys from an old terminal" {
+    let t: Terminal = Terminal.new()
+    t.feed(b"a\x03\x1b[A\xc3\xa9")
+    assert t.events[0].a == 97 && t.events[1].b == 0
+    assert t.events[2].a == 0xffe3 && t.events[3].a == 99
+    assert t.events[6].a == 0xff52
+    assert t.events[8].a == 0xe9
+}
+
+test "kitty picture carries the pixels" {
+    let k: Kitty = Kitty.new(7)
+    k.compress = false
+    k.place(4, 2, 10, 10, 2, 2)
+    let fb: Vec<u8> = []
+    for i in 0u8..8u8 { fb.push_bytes([i, i, i, 255]) }
+    let out: Vec<u8> = []
+    assert k.draw(fb, [], mut out)
+    let text: str = out.to_str()?
+    assert text == "\u{1b}[5;5H\u{1b}_Ga=T,i=7,p=1,c=2,r=1,C=1,s=4,v=2,f=24,m=0;AAAAAQEBAgICAwMDBAQEBQUFBgYGBwcH\u{1b}\\"
+    out.clear()
+    assert k.draw(fb, [Rect { x: 1, y: 1, w: 2, h: 1 }], mut out)
+    assert out.to_str()? == "\u{1b}_Ga=f,i=7,r=1,X=1,x=1,y=1,s=2,v=1,f=24,m=0;BQUFBgYG\u{1b}\\"
+}
+
+// ── Pictures on several threads ───────────────────────────────────────────────────────────────
+
+/// Grey JPEG files of 96 by 96 pixels, made with `cjpeg -grayscale -optimize`: one light, one dark.
+const LIGHT: [u8; 196] = [255u8, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18, 19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32, 34, 44, 35, 28, 28, 40, 55, 41, 44, 48, 49, 52, 52, 52, 31, 39, 57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 192, 0, 11, 8, 0, 96, 0, 96, 1, 1, 17, 0, 255, 196, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 164, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 217]
+const DARK: [u8; 196] = [255u8, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18, 19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32, 34, 44, 35, 28, 28, 40, 55, 41, 44, 48, 49, 52, 52, 52, 31, 39, 57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 192, 0, 11, 8, 0, 96, 0, 96, 1, 1, 17, 0, 255, 196, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 157, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 217]
+
+fn picture(x: u16, y: u16, file: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = [0x90u8, (file.len() & 127).to_u8() | 128, (file.len() >> 7).to_u8()]
+    b.push_bytes(file)
+    rect_head(x, y, 96, 96, 7, b)
+}
+
+/// Feeds `d` in pieces, on `threads` threads, and makes framebuffers as asked.
+fn played(d: [u8], piece: u64, threads: u64) -> (Session, Vec<u8>) needs { std.tasks.Tasks } {
+    let s: Session = joined(192, 192)
+    s.threads = threads
+    let fb: Vec<u8> = Vec.zeroed_u8(s.frame_bytes())
+    let i: u64 = 0
+    while i < d.len() {
+        let end: u64 = std.num.min(i + piece, d.len())
+        s.feed_parallel(d[i..end], mut fb)
+        while fb.len() != s.frame_bytes() {
+            fb = Vec.zeroed_u8(s.frame_bytes())
+            s.feed_parallel([], mut fb)
+        }
+        i = end
+    }
+    (s, fb)
+}
+
+test "pictures on several threads keep the order of what overlaps" {
+    let d: Vec<u8> = update([
+        picture(0, 0, LIGHT), picture(96, 0, DARK)
+        // Copies the light one, which is still waiting, then covers it.
+        rect_head(0, 96, 96, 96, 1, [0u8, 0, 0, 0]), picture(0, 0, DARK), picture(96, 96, LIGHT)
+        // Raw on top of a waiting picture.
+        rect_head(100, 100, 1, 1, 0, [1u8, 2, 3, 0])
+    ])
+    for piece in [1u64, 700, 100000] { for threads in [1u64, 2, 8] {
+        let (s, fb) = provide { std.tasks.PoolTasks } { played(d, piece, threads) }
+        assert s.phase == Phase.Ready && s.updates == 1
+        assert at(fb, 192, 5, 5) & 255 < 70
+        assert at(fb, 192, 100, 5) & 255 < 70
+        assert at(fb, 192, 5, 100) & 255 > 190
+        assert at(fb, 192, 95, 191) & 255 > 190
+        assert at(fb, 192, 191, 191) & 255 > 190
+        assert at(fb, 192, 100, 100) == 0xff030201
+    } }
+}
+
+test "pictures before and after a resize" {
+    let d: Vec<u8> = update([picture(0, 0, LIGHT), picture(96, 0, DARK)])
+    d.push_bytes(update([picture(0, 96, LIGHT), rect_head(0, 0, 100, 200, -223, [])]))
+    d.push_bytes(update([picture(0, 0, DARK), picture(4, 100, LIGHT)]))
+    // The first new picture is 96 wide, in a framebuffer 100 wide.
+    for threads in [1u64, 8] {
+        let (s, fb) = provide { std.tasks.PoolTasks } { played(d, 100000, threads) }
+        assert s.phase == Phase.Ready && s.updates == 3
+        assert fb.len() == 80000
+        assert at(fb, 100, 95, 95) & 255 < 70
+        assert at(fb, 100, 99, 195) & 255 > 190
+        assert at(fb, 100, 96, 0) == 0
+    }
+}
+
+test "a damaged picture among others ends the session once" {
+    let cut: Vec<u8> = LIGHT.to_vec()
+    // Another height than the rectangle's.
+    let sof: u64 = std.bytes.find(cut, 0, cut.len(), b"\xff\xc0")
+    cut[sof + 6] = 95
+    let d: Vec<u8> = update([picture(0, 0, LIGHT), picture(96, 0, cut), picture(0, 96, cut), picture(96, 96, DARK)])
+    d.push_bytes(b"\x02")
+    for threads in [1u64, 8] {
+        let (s, fb) = provide { std.tasks.PoolTasks } { played(d, 100000, threads) }
+        assert s.phase == Phase.Closed
+        let failures: u64 = 0
+        for e in s.events { if e.kind == Kind.Failed { failures += 1 } }
+        assert failures == 1
+        assert at(fb, 192, 5, 5) & 255 > 190
+        assert at(fb, 192, 100, 5) == 0
+    }
+}
+
+// ── zlib streams on several threads ───────────────────────────────────────────────────────────
+
+/// Pieces of zlib data for rectangles of 43 by 150 pixels, which is 75 times 258 bytes.
+const PIECE: u64 = 19350
+
+fn noise(seed: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let x: u64 = seed * 7919 + 1
+    for _ in 0..PIECE {
+        x = (x * 1103515245 + 12345) & 0x7fffffff
+        v.push_byte(((x >> 16) & 255).to_u8())
+    }
+    v
+}
+
+/// A stored block's head for `n` bytes. With 0, it is what a flush ends with.
+fn stored(n: u64) -> Vec<u8> {
+    let c: u64 = n ^ 0xffff
+    [0u8, (n & 255).to_u8(), (n >> 8).to_u8(), (c & 255).to_u8(), (c >> 8).to_u8()]
+}
+
+/// A piece that only copies: 75 matches of 258 bytes from 32768 back, in a fixed block, and a flush.
+fn copies() -> Vec<u8> {
+    let v: Vec<u8> = []
+    let buf: u64 = 2
+    let n: u64 = 3
+    for _ in 0..75 {
+        // Length code 285 is 11000101, distance code 29 is 11101, both sent from the left; then 13 extra bits.
+        buf = buf | ((0xa3u64 | (0x17u64 << 8) | (0x1fffu64 << 13)) << n)
+        n += 26
+        while n >= 8 {
+            v.push_byte((buf & 255).to_u8())
+            buf = buf >> 8
+            n -= 8
+        }
+    }
+    // The end of the block is 7 zeros, the flush 3 more and then whole bytes.
+    n += 10
+    while n > 0 {
+        v.push_byte((buf & 255).to_u8())
+        buf = buf >> 8
+        n = if n > 8 { n - 8 } else { 0 }
+    }
+    v.push_bytes([0u8, 0, 255, 255])
+    v
+}
+
+fn tight_piece(i: u64, control: u8, data: [u8]) -> Vec<u8> {
+    let n: u64 = data.len()
+    let b: Vec<u8> = [control, (n & 127).to_u8() | 128, ((n >> 7) & 127).to_u8() | 128, (n >> 14).to_u8()]
+    b.push_bytes(data)
+    rect_head((i * 43).to_u16(), 0, 43, 150, 7, b)
+}
+
+fn wide_run(d: [u8], piece: u64, threads: u64) -> (Session, Vec<u8>) needs { std.tasks.Tasks } {
+    let s: Session = joined(344, 150)
+    s.threads = threads
+    s.batch.min_zlib = 0
+    let fb: Vec<u8> = Vec.zeroed_u8(s.frame_bytes())
+    let i: u64 = 0
+    while i < d.len() {
+        let end: u64 = std.num.min(i + piece, d.len())
+        s.feed_parallel(d[i..end], mut fb)
+        i = end
+    }
+    (s, fb)
+}
+
+/// What the rectangle `i` shows.
+fn shown(fb: [u8], i: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for y in 0u64..150u64 { for x in 0u64..43u64 {
+        let k: u64 = (y * 344 + i * 43 + x) * 4
+        v.push_bytes(fb[k..k + 3])
+    } }
+    v
+}
+
+test "a zlib stream decoded in pieces" {
+    let a: Vec<u8> = noise(1)
+    let b: Vec<u8> = noise(2)
+    let c: Vec<u8> = noise(3)
+    let e: Vec<u8> = noise(4)
+    // The output so far, to work out what the copies give.
+    let all: Vec<u8> = pack([a.clone(), b.clone()])
+    let copied: Vec<u8> = []
+    for k in 0..PIECE { copied.push_byte(all[all.len() + k - 32768]) }
+    // One stored block over two rectangles. The first half ends as if it were flushed.
+    c.put_u32_be(PIECE - 4, 0x0000ffff)
+    all = pack([a.clone(), b.clone(), copied.clone(), c.clone(), e.clone()])
+    let copied2: Vec<u8> = []
+    for k in 0..PIECE { copied2.push_byte(all[all.len() + k - 32768]) }
+    let flush: Vec<u8> = stored(0)
+    let d: Vec<u8> = update([
+        tight_piece(0, 0, pack([[0x78u8, 0x9c], stored(PIECE), a.clone(), flush.clone()]))
+        tight_piece(1, 0, pack([stored(PIECE), b.clone(), flush.clone()]))
+        tight_piece(2, 0, copies())
+        tight_piece(3, 0, pack([stored(PIECE * 2), c.clone()]))
+        tight_piece(4, 0, pack([e.clone(), flush.clone()]))
+        tight_piece(5, 0, copies())
+        // The stream starts again.
+        tight_piece(6, 1, pack([[0x78u8, 0x9c], stored(PIECE), b.clone(), flush.clone()]))
+        tight_piece(7, 0, pack([stored(PIECE), a.clone(), flush.clone()]))
+    ])
+    for piece in [d.len(), 50000, 999] { for threads in [1u64, 2, 8] {
+        let (s, fb) = provide { std.tasks.PoolTasks } { wide_run(d, piece, threads) }
+        assert s.phase == Phase.Ready && s.updates == 1
+        let want: Vec<Vec<u8>> = [a.clone(), b.clone(), copied.clone(), c.clone(), e.clone(), copied2.clone(), b.clone(), a.clone()]
+        for i in 0..want.len() { assert shown(fb, i) == want[i] }
+        // The stream goes on where it was.
+        let more: Vec<u8> = update([tight_piece(3, 0, copies())])
+        s.feed(more, mut fb)
+        let both: Vec<u8> = pack([b.clone(), a.clone()])
+        assert s.phase == Phase.Ready
+        assert shown(fb, 3) == both.view_of()[PIECE * 2 - 32768..PIECE * 3 - 32768].to_vec()
+    } }
+}
+
+test "a copy from before the stream began is refused" {
+    let a: Vec<u8> = noise(1)
+    let d: Vec<u8> = update([
+        tight_piece(0, 0, pack([[0x78u8, 0x9c], stored(PIECE), a.clone(), stored(0)])), tight_piece(1, 0, copies())
+        tight_piece(2, 0, pack([stored(PIECE), a.clone(), stored(0)]))
+    ])
+    for threads in [1u64, 8] {
+        let (s, fb) = provide { std.tasks.PoolTasks } { wide_run(d, d.len(), threads) }
+        assert s.phase == Phase.Closed
+        assert shown(fb, 0) == a
+        let failures: u64 = 0
+        for e in s.events { if e.kind == Kind.Failed { failures += 1 } }
+        assert failures == 1
+    }
+}
+
+test "a copy from before a stream that is still short is refused" {
+    // Two pieces of 12900 bytes don't fill the window that the third copies from.
+    let a: Vec<u8> = noise(1).view_of()[0..12900].to_vec()
+    let rects: Vec<Vec<u8>> = []
+    for i in 0u64..2u64 {
+        let data: Vec<u8> = pack([stored(12900), a.clone(), stored(0)])
+        if i == 0 { data = pack([[0x78u8, 0x9c], data.clone()]) }
+        let n: u64 = data.len()
+        let b: Vec<u8> = [0u8, (n & 127).to_u8() | 128, (n >> 7).to_u8()]
+        b.push_bytes(data)
+        rects.push(rect_head((i * 43).to_u16(), 0, 43, 100, 7, b))
+    }
+    rects.push(tight_piece(2, 0, copies()))
+    let d: Vec<u8> = update(rects)
+    for threads in [1u64, 8] {
+        let (s, _) = provide { std.tasks.PoolTasks } { wide_run(d, d.len(), threads) }
+        assert s.phase == Phase.Closed
+    }
+}
+
+test "pictures decoded by the host" {
+    let s: Session = joined(192, 192)
+    s.outside = true
+    let fb: Vec<u8> = Vec.zeroed_u8(s.frame_bytes())
+    let light: Vec<u8> = Vec.filled<u8>(36864, 200)
+    let dark: Vec<u8> = Vec.filled<u8>(36864, 60)
+    let d: Vec<u8> = pack([
+        update([picture(0, 0, LIGHT), picture(96, 0, DARK)]), b"\x02".to_vec()
+        // Copies a picture that is not there yet.
+        update([rect_head(0, 96, 96, 96, 1, [0u8, 0, 0, 0])])
+    ])
+    s.feed(d, mut fb)
+    assert s.batch.blocked && s.events_ready() == 0
+    let new: Vec<(u64, u64, u64, u64)> = s.pictures_to_take()
+    assert new.len() == 2 && new[1].1 == DARK.len() && new[1].2 == 96
+    assert s.take_pictures() == pack([LIGHT.to_vec(), DARK.to_vec()])
+    assert s.pictures_to_take().len() == 0
+    // In the other order.
+    s.put_picture(new[1].0, dark, mut fb)
+    assert s.events_ready() == 0 && s.damage.len() == 1
+    s.put_picture(new[0].0, light, mut fb)
+    assert s.events_ready() == 2
+    assert s.events[0].kind == Kind.Frame && s.events[1].kind == Kind.Bell
+    s.feed([], mut fb)
+    assert !s.batch.blocked && s.updates == 2 && s.events_ready() == 3
+    assert at(fb, 192, 5, 100) & 255 == 200
+    assert at(fb, 192, 100, 5) & 255 == 60
+    // Left to the core, and then a damaged one.
+    s.events.clear()
+    s.feed(update([picture(96, 96, LIGHT)]), mut fb)
+    assert s.events_ready() == 0
+    s.keep_pictures(mut fb)
+    assert s.events_ready() == 1 && at(fb, 192, 191, 191) & 255 > 190
+    s.feed(update([picture(0, 0, DARK)]), mut fb)
+    let last: u64 = s.pictures_to_take()[0].0
+    let _ = s.take_pictures()
+    s.put_picture(last, [], mut fb)
+    assert s.phase == Phase.Closed && s.events[s.events.len() - 1].kind == Kind.Failed
+}

@@ -1,0 +1,6 @@
+[package]
+name = "blood-vnc"
+version = "0.1.0"
+edition = "2024"
+description = "A VNC client library written in Blood, for Rust"
+links = "bv"

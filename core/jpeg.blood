@@ -1,0 +1,479 @@
+/// A decoder for baseline JPEG (ITU-T T.81), as Tight and JPEG rectangles carry it. Works one MCU at a
+/// time straight into the framebuffer, in floating point: coefficients to samples to colours.
+namespace bv
+
+const ZIGZAG: [u8; 64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+/// For a block whose last coefficient is the `k`-th in zigzag order: how many rows and columns can be used.
+const REACH: [u8; 64] = reach()
+fn reach() -> [u8; 64] {
+    let t: [u8; 64] = [0u8; 64]
+    let rows: u8 = 1
+    let cols: u8 = 1
+    for k in 0u64..64u64 {
+        let n: u8 = ZIGZAG[k]
+        if (n >> 3) + 1 > rows { rows = (n >> 3) + 1 }
+        if (n & 7) + 1 > cols { cols = (n & 7) + 1 }
+        t[k] = rows * 16 + cols
+    }
+    t
+}
+
+const LOOK: u64 = 10
+
+/// `look` is indexed by the next 10 bits: bits 0-4 are the code's length and, if everything fits, those of
+/// the number after it; bit 7 says so; 8-15 the symbol; 16-31 the number.
+struct Huffman { look: Vec<u32>, max: [i32; 18], offset: [i32; 17], symbols: Vec<u8>, counts: Vec<u8> }
+
+@derive(Copy)
+struct Part { h: u64, v: u64, quant: u64, dc: u64, ac: u64, last: i32 }
+
+pub struct Jpeg {
+    quant: Vec<f32>
+    tables: Vec<Huffman>
+    /// `basis[u * 8 + x]`, and the same with every sample doubled, 16 per row.
+    basis: Vec<f32>
+    doubled: Vec<f32>
+    block: Vec<f32>
+    half: Vec<f32>
+    /// Samples of one MCU: three planes of 16 by 16.
+    planes: Vec<f32>
+    /// Tables that this file brought: quantisation in bits 0-3, Huffman in 8-15.
+    given: u32
+}
+
+pub fn Jpeg.new() -> Jpeg {
+    Jpeg { quant: [], tables: [], basis: [], doubled: [], block: [], half: [], planes: [], given: 0 }
+}
+
+fn Jpeg.prepare(mut j: Jpeg) {
+    j.quant = Vec.filled<f32>(256, 1.0f32)
+    for _ in 0..8 { j.tables.push(Huffman { look: [], max: [0i32; 18], offset: [0i32; 17], symbols: [], counts: [] }) }
+    j.basis = Vec.filled<f32>(64, 0.0f32)
+    j.doubled = Vec.filled<f32>(128, 0.0f32)
+    for u in 0u64..8u64 { for x in 0u64..8u64 {
+        let c: f64 = if u == 0 { 0.35355339059327373 } else { 0.5 * std.f64.cos((2 * x + 1).to_f64() * u.to_f64() * 3.141592653589793 / 16.0) }
+        j.basis[u * 8 + x] = c.to_f32()
+        j.doubled[u * 16 + x * 2] = c.to_f32()
+        j.doubled[u * 16 + x * 2 + 1] = c.to_f32()
+    } }
+    j.block = Vec.filled<f32>(64, 0.0f32)
+    j.half = Vec.filled<f32>(64, 0.0f32)
+    j.planes = Vec.filled<f32>(768, 0.0f32)
+}
+
+// ── Bits ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Bits left-aligned in `buf`. After a marker or the end, zeros follow.
+@derive(Copy)
+struct Bitstream { at: u64, buf: u64, n: u64 }
+
+/// At least 32 bits afterwards. A code and its number take 27 at most.
+@inline
+@overflow(wrap)
+fn refill(d: [u8], b: Bitstream) -> Bitstream {
+    if b.n >= 32 { return b }
+    if b.at + 8 <= d.len() {
+        let w: u64 = std.bytes.load_u64_be(d, b.at)
+        // No byte is 0xff, so there is no stuffing: take as many as fit.
+        if ((w & ~(w + 0x0101010101010101)) & 0x8080808080808080) == 0 {
+            let k: u64 = (64 - b.n) >> 3
+            let bits: u64 = k * 8
+            let part: u64 = if bits == 64 { w } else { (w >> (64 - bits)) << (64 - bits) }
+            return Bitstream { at: b.at + k, buf: b.buf | (part >> b.n), n: b.n + bits }
+        }
+    }
+    refill_slow(d, b)
+}
+
+@overflow(wrap)
+fn refill_slow(d: [u8], from: Bitstream) -> Bitstream {
+    let b: Bitstream = from
+    while b.n <= 56 {
+        let v: u64 = 0
+        if b.at < d.len() {
+            v = d[b.at].to_u64()
+            if v == 255 {
+                if b.at + 1 < d.len() && d[b.at + 1] == 0 { b.at += 2 } else { v = 0 }
+            } else { b.at += 1 }
+        }
+        b.buf = b.buf | (v << (56 - b.n))
+        b.n += 8
+    }
+    b
+}
+
+/// The signed number of `size` bits whose bits are `v`.
+@inline
+@overflow(wrap)
+fn signed(v: u64, size: u64) -> i32 {
+    if size == 0 { 0 } else if v >= (1u64 << (size - 1)) { v.to_i32() } else { v.to_i32() - ((1i32 << size.to_i32()) - 1) }
+}
+
+/// A code too long for the table: its length and symbol, or length 0.
+@overflow(wrap)
+fn long_code(h: Huffman, buf: u64) -> (u64, u64) {
+    let top: i32 = (buf >> 48).to_i32()
+    for l in LOOK + 1..17u64 {
+        let code: i32 = top >> (16 - l).to_i32()
+        if code <= h.max[l] {
+            let i: i32 = code + h.offset[l]
+            if i < 0 || i.to_u64() >= h.symbols.len() { return (0, 0) }
+            return (l, h.symbols[i.to_u64()].to_u64())
+        }
+    }
+    (0, 0)
+}
+
+fn Huffman.set(mut h: Huffman, counts: [u8], symbols: [u8]) fails { Fault } {
+    // Most servers send the same tables with every picture.
+    if h.counts.view_of() == counts && h.symbols.view_of() == symbols { return }
+    h.counts.clear()
+    h.symbols = symbols.to_vec()
+    h.look = Vec.filled<u32>(1u64 << LOOK, 0u32)
+    let code: i32 = 0
+    let k: i32 = 0
+    for l in 1u64..17u64 {
+        let n: i32 = counts[l - 1].to_i32()
+        h.offset[l] = k - code
+        for _ in 0..n {
+            if code >= (1i32 << l.to_i32()) { fail Fault.Corrupt }
+            if l <= LOOK {
+                let sym: u32 = symbols[k.to_u64()].to_u32()
+                let size: u64 = (sym & 15).to_u64()
+                let rest: u64 = LOOK - l
+                let first: u64 = code.to_u64() << rest
+                for i in 0..1u64 << rest {
+                    h.look[first + i] = if size <= rest {
+                        let v: i32 = signed((i >> (rest - size)) & ((1u64 << size) - 1), size)
+                        (v.to_u32() << 16) | (sym << 8) | 128 | (l + size).to_u32()
+                    } else { (sym << 8) | l.to_u32() }
+                }
+            }
+            code += 1
+            k += 1
+        }
+        h.max[l] = if n > 0 { code - 1 } else { -1 }
+        code = code << 1
+    }
+    h.counts = counts.to_vec()
+}
+
+// ── Blocks ────────────────────────────────────────────────────────────────────────────────────
+
+/// Reads one block's coefficients into `block`, which must be zero. Returns the new DC value in the low 32 bits
+/// and above it the zigzag index of the last coefficient, or 99 if a code was wrong. In one number, because
+/// a wider result goes through memory and stalls there.
+@overflow(wrap)
+fn read_block(d: [u8], mut from: Bitstream, dc: Huffman, ac: Huffman, q: [f32], last: i32, mut block: [f32]) -> u64 {
+    let b: Bitstream = refill(d, from)
+    let look: [u32] = dc.look
+    let value: i32 = last
+    let e: u32 = look[b.buf >> 54]
+    if (e & 128) != 0 {
+        let n: u64 = (e & 31).to_u64()
+        b = Bitstream { at: b.at, buf: b.buf << n, n: b.n - n }
+        value += e.to_i32() >> 16
+    } else {
+        let len: u64 = (e & 31).to_u64()
+        let sym: u64 = ((e >> 8) & 255).to_u64()
+        if len == 0 {
+            let (l, s) = long_code(dc, b.buf)
+            len = l
+            sym = s
+        }
+        if len == 0 || sym > 11 { return 99u64 << 32 }
+        let v: u64 = if sym == 0 { 0 } else { (b.buf << len) >> (64 - sym) }
+        b = Bitstream { at: b.at, buf: b.buf << (len + sym), n: b.n - len - sym }
+        value += signed(v, sym)
+    }
+    block[0] = value.to_f32() * q[0]
+    let k: u64 = 1
+    let end: u64 = 0
+    let fast: [u32] = ac.look
+    while k < 64 {
+        b = refill(d, b)
+        let e2: u32 = fast[b.buf >> 54]
+        let sym: u64 = ((e2 >> 8) & 255).to_u64()
+        if (e2 & 128) != 0 {
+            let n: u64 = (e2 & 31).to_u64()
+            b = Bitstream { at: b.at, buf: b.buf << n, n: b.n - n }
+            if (sym & 15) == 0 {
+                if sym != 240 { break }
+                k += 16
+                continue
+            }
+            k += sym >> 4
+            if k > 63 { return 99u64 << 32 }
+            block[ZIGZAG[k & 63].to_u64() & 63] = (e2.to_i32() >> 16).to_f32() * q[k]
+            end = k
+            k += 1
+            continue
+        }
+        let len: u64 = (e2 & 31).to_u64()
+        if len == 0 {
+            let (l, s) = long_code(ac, b.buf)
+            len = l
+            sym = s
+        }
+        if len == 0 { return 99u64 << 32 }
+        let size: u64 = sym & 15
+        if size == 0 {
+            b = Bitstream { at: b.at, buf: b.buf << len, n: b.n - len }
+            if sym != 240 { break }
+            k += 16
+            continue
+        }
+        k += sym >> 4
+        if k > 63 { return 99u64 << 32 }
+        let v: u64 = (b.buf << len) >> (64 - size)
+        b = Bitstream { at: b.at, buf: b.buf << (len + size), n: b.n - len - size }
+        block[ZIGZAG[k & 63].to_u64() & 63] = signed(v, size).to_f32() * q[k]
+        end = k
+        k += 1
+    }
+    from = b
+    (end << 32) | value.to_u32().to_u64()
+}
+
+/// The inverse DCT, as two matrix products that skip what is zero. Writes 8 rows of 8 samples, or with
+/// `wide` and `tall` doubled in that direction, at `to` in a plane 16 wide. Clears the block.
+@overflow(wrap)
+fn samples(mut block: [f32], end: u64, basis: [f32], doubled: [f32], mut half: [f32], mut out: [f32], to: u64, wide: bool, tall: bool) {
+    let rows_out: u64 = if tall { 16 } else { 8 }
+    if end == 0 {
+        let v: simd<f32, 8> = std.simd.f32x8.splat(block[0] * 0.125f32)
+        block[0] = 0.0f32
+        for y in 0..rows_out {
+            std.simd.f32x8.store_slice(v, mut out, to + y * 16)
+            if wide { std.simd.f32x8.store_slice(v, mut out, to + y * 16 + 8) }
+        }
+        return
+    }
+    let reach: u64 = REACH[end & 63].to_u64()
+    let rows: u64 = std.num.min(reach >> 4, 8)
+    let cols: u64 = std.num.min(reach & 15, 8)
+    for y in 0u64..4u64 {
+        let even: simd<f32, 8> = std.simd.f32x8.splat(0.0f32)
+        let odd: simd<f32, 8> = even
+        let v: u64 = 0
+        while v < rows {
+            even = mad(std.simd.f32x8.splat(basis[v * 8 + y]), std.simd.f32x8.load_slice(block, v * 8), even)
+            v += 2
+        }
+        v = 1
+        while v < rows {
+            odd = mad(std.simd.f32x8.splat(basis[v * 8 + y]), std.simd.f32x8.load_slice(block, v * 8), odd)
+            v += 2
+        }
+        std.simd.f32x8.store_slice(std.simd.f32x8.add(even, odd), mut half, y * 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.sub(even, odd), mut half, (7 - y) * 8)
+    }
+    let zero: simd<f32, 8> = std.simd.f32x8.splat(0.0f32)
+    for v in 0..rows { std.simd.f32x8.store_slice(zero, mut block, v * 8) }
+    for y in 0u64..8u64 {
+        let a: simd<f32, 8> = zero
+        let row: u64 = to + (if tall { y * 32 } else { y * 16 })
+        if wide {
+            let b: simd<f32, 8> = zero
+            for u in 0..cols {
+                let c: simd<f32, 8> = std.simd.f32x8.splat(half[y * 8 + u])
+                a = mad(c, std.simd.f32x8.load_slice(doubled, u * 16), a)
+                b = mad(c, std.simd.f32x8.load_slice(doubled, u * 16 + 8), b)
+            }
+            std.simd.f32x8.store_slice(b, mut out, row + 8)
+            if tall { std.simd.f32x8.store_slice(b, mut out, row + 24) }
+        } else {
+            for u in 0..cols {
+                a = mad(std.simd.f32x8.splat(half[y * 8 + u]), std.simd.f32x8.load_slice(basis, u * 8), a)
+            }
+        }
+        std.simd.f32x8.store_slice(a, mut out, row)
+        if tall { std.simd.f32x8.store_slice(a, mut out, row + 16) }
+    }
+}
+
+/// `a * b + c`. Not fused, because WebAssembly can't.
+@inline
+fn mad(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> {
+    std.simd.f32x8.add(std.simd.f32x8.mul(a, b), c)
+}
+
+@inline
+@overflow(wrap)
+fn level(v: simd<f32, 8>) -> simd<i32, 8> {
+    std.simd.f32x8.to_i32(std.simd.f32x8.clamp(v, 0.0f32, 255.0f32))
+}
+
+/// Turns `w` by `h` samples of an MCU into pixels.
+@overflow(wrap)
+fn colours(planes: [f32], mut fb: [u8], base: u64, stride: u64, w: u64, h: u64, grey: bool) {
+    // 128 to undo the level shift, a half to round.
+    let mid: simd<f32, 8> = std.simd.f32x8.splat(128.5f32)
+    let alpha: simd<i32, 8> = std.simd.i32x8.splat(-16777216)
+    let kr: simd<f32, 8> = std.simd.f32x8.splat(1.402f32)
+    let kgb: simd<f32, 8> = std.simd.f32x8.splat(-0.344136f32)
+    let kgr: simd<f32, 8> = std.simd.f32x8.splat(-0.714136f32)
+    let kb: simd<f32, 8> = std.simd.f32x8.splat(1.772f32)
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let l: simd<f32, 8> = std.simd.f32x8.add(std.simd.f32x8.load_slice(planes, y * 16 + x), mid)
+            let px: simd<i32, 8> = alpha
+            if grey {
+                let v: simd<i32, 8> = level(l)
+                px = v | (v << 8) | (v << 16) | alpha
+            } else {
+                let cb: simd<f32, 8> = std.simd.f32x8.load_slice(planes, 256 + y * 16 + x)
+                let cr: simd<f32, 8> = std.simd.f32x8.load_slice(planes, 512 + y * 16 + x)
+                let r: simd<i32, 8> = level(mad(cr, kr, l))
+                let g: simd<i32, 8> = level(mad(cr, kgr, mad(cb, kgb, l)))
+                let b: simd<i32, 8> = level(mad(cb, kb, l))
+                px = r | (g << 8) | (b << 16) | alpha
+            }
+            let at: u64 = base + y * stride + x * 4
+            if x + 8 <= w { std.simd.i32x8.store(px, mut fb, at) } else {
+                let part: [i32; 8] = std.simd.i32x8.to_array(px)
+                for i in 0..w - x { put(mut fb, at + i * 4, part[i].to_u32()) }
+            }
+            x += 8
+        }
+    }
+}
+
+// ── The file ──────────────────────────────────────────────────────────────────────────────────
+
+/// Decodes a JPEG of exactly the size of `r` into it. It must bring its tables: those of an earlier one
+/// don't count, because another thread may have decoded that.
+pub fn Jpeg.decode(mut j: Jpeg, d: [u8], mut fb: [u8], stride: u64, r: Rect) fails { Fault } {
+    if j.quant.len() == 0 { j.prepare() }
+    if d.len() < 4 || d[0] != 255 || d[1] != 0xd8 { fail Fault.Corrupt }
+    j.given = 0
+    let at: u64 = 2
+    let parts: [Part; 3] = [Part { h: 1, v: 1, quant: 0, dc: 0, ac: 0, last: 0 }; 3]
+    let ids: [u8; 3] = [0u8; 3]
+    let n: u64 = 0
+    let interval: u64 = 0
+    while true {
+        if at + 4 > d.len() || d[at] != 255 { fail Fault.Corrupt }
+        let m: u8 = d[at + 1]
+        if m == 255 {
+            at += 1
+            continue
+        }
+        let len: u64 = be16(d, at + 2)
+        if len < 2 || at + 2 + len > d.len() { fail Fault.Corrupt }
+        let s: [u8] = d[at + 4..at + 2 + len]
+        at += 2 + len
+        match m {
+            0xdb => {
+                let p: u64 = 0
+                while p < s.len() {
+                    let wide: u64 = (s[p] >> 4).to_u64()
+                    let t: u64 = (s[p] & 3).to_u64()
+                    if p + 1 + 64 * (wide + 1) > s.len() { fail Fault.Corrupt }
+                    for i in 0u64..64u64 {
+                        j.quant[t * 64 + i] = if wide == 0 { s[p + 1 + i].to_f32() } else { be16(s, p + 1 + i * 2).to_f32() }
+                    }
+                    j.given = j.given | (1u32 << t.to_u32())
+                    p += 1 + 64 * (wide + 1)
+                }
+            }
+            0xc4 => {
+                let p: u64 = 0
+                while p < s.len() {
+                    if p + 17 > s.len() { fail Fault.Corrupt }
+                    let t: u64 = (s[p] & 3).to_u64() + (if (s[p] >> 4) != 0 { 4u64 } else { 0u64 })
+                    let total: u64 = 0
+                    for i in 0u64..16u64 { total += s[p + 1 + i].to_u64() }
+                    if total > 256 || p + 17 + total > s.len() { fail Fault.Corrupt }
+                    j.tables[t].set(s[p + 1..p + 17], s[p + 17..p + 17 + total])?
+                    j.given = j.given | (256u32 << t.to_u32())
+                    p += 17 + total
+                }
+            }
+            0xc0 | 0xc1 => {
+                if s.len() < 6 || s[0] != 8 { fail Fault.Unsupported }
+                if be16(s, 1) != r.h || be16(s, 3) != r.w { fail Fault.Corrupt }
+                n = s[5].to_u64()
+                if n != 1 && n != 3 { fail Fault.Unsupported }
+                if s.len() < 6 + n * 3 { fail Fault.Corrupt }
+                for i in 0..n {
+                    ids[i] = s[6 + i * 3]
+                    parts[i].h = (s[7 + i * 3] >> 4).to_u64()
+                    parts[i].v = (s[7 + i * 3] & 15).to_u64()
+                    parts[i].quant = (s[8 + i * 3] & 3).to_u64()
+                }
+                if n == 1 {
+                    parts[0].h = 1
+                    parts[0].v = 1
+                }
+                if parts[0].h < 1 || parts[0].h > 2 || parts[0].v < 1 || parts[0].v > 2 { fail Fault.Unsupported }
+                for i in 1..n { if parts[i].h != 1 || parts[i].v != 1 { fail Fault.Unsupported } }
+            }
+            0xdd => {
+                if s.len() < 2 { fail Fault.Corrupt }
+                interval = be16(s, 0)
+            }
+            0xda => {
+                if n == 0 || s.len() < 1 + n * 2 { fail Fault.Corrupt }
+                if s[0].to_u64() != n { fail Fault.Unsupported }
+                for i in 0..n {
+                    if s[1 + i * 2] != ids[i] { fail Fault.Corrupt }
+                    parts[i].dc = (s[2 + i * 2] >> 4 & 3).to_u64()
+                    parts[i].ac = (s[2 + i * 2] & 3).to_u64() + 4
+                    let needs_all: u32 = (1u32 << parts[i].quant.to_u32()) | (256u32 << parts[i].dc.to_u32()) | (256u32 << parts[i].ac.to_u32())
+                    if (j.given & needs_all) != needs_all { fail Fault.Corrupt }
+                }
+                j.scan(d[at..d.len()], mut fb, stride, r, parts, n, interval)?
+                return
+            }
+            // Progressive, lossless and arithmetic coding.
+            0xc2 | 0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => { fail Fault.Unsupported }
+            _ => {}
+        }
+    }
+}
+
+@overflow(wrap)
+fn Jpeg.scan(mut j: Jpeg, d: [u8], mut fb: [u8], stride: u64, r: Rect, given: [Part; 3], n: u64, interval: u64) fails { Fault } {
+    let parts: [Part; 3] = given
+    let b: Bitstream = Bitstream { at: 0, buf: 0, n: 0 }
+    let mw: u64 = parts[0].h * 8
+    let mh: u64 = parts[0].v * 8
+    let left: u64 = interval
+    let my: u64 = 0
+    while my < r.h {
+        let mx: u64 = 0
+        while mx < r.w {
+            if interval > 0 {
+                if left == 0 {
+                    // Skip to just past the restart marker.
+                    let p: u64 = b.at
+                    while p + 1 < d.len() && !(d[p] == 255 && (d[p + 1] & 0xf8) == 0xd0) { p += 1 }
+                    if p + 1 >= d.len() { fail Fault.Corrupt }
+                    b = Bitstream { at: p + 2, buf: 0, n: 0 }
+                    for i in 0u64..3u64 { parts[i].last = 0 }
+                    left = interval
+                }
+                left -= 1
+            }
+            for i in 0..n {
+                let p: Part = parts[i]
+                for v in 0..p.v { for h in 0..p.h {
+                    let got: u64 = read_block(d, mut b, j.tables[p.dc & 7], j.tables[p.ac & 7],
+                        j.quant.view_of()[p.quant * 64..p.quant * 64 + 64], parts[i].last, mut j.block)
+                    let end: u64 = got >> 32
+                    if end == 99 { fail Fault.Corrupt }
+                    parts[i].last = (got & 0xffffffff).to_u32().to_i32()
+                    samples(mut j.block, end, j.basis, j.doubled, mut j.half, mut j.planes, i * 256 + v * 128 + h * 8,
+                        i > 0 && mw == 16, i > 0 && mh == 16)
+                } }
+            }
+            colours(j.planes, mut fb, (r.y + my) * stride + (r.x + mx) * 4, stride,
+                std.num.min(mw, r.w - mx), std.num.min(mh, r.h - my), n == 1)
+            mx += mw
+        }
+        my += mh
+    }
+}

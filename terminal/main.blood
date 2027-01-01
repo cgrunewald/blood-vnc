@@ -1,0 +1,297 @@
+/// `bvnc HOST[:DISPLAY | ::PORT]`: a desktop in the terminal. One loop waits for the server and the keyboard.
+namespace bv.term
+
+const HELP: str = "usage: bvnc [options] HOST[:DISPLAY | ::PORT]
+  --lossless      no JPEG
+  --view-only     send no keys and no mouse
+  --tiles         draw with many small images (default outside kitty)
+  --frames        edit one image in place (default in kitty)
+  --inline        never hand pixels over in files, even if the terminal is on this machine
+  --user NAME     the user name, where the server wants one
+The password comes from the environment variable VNC_PASSWORD. Ctrl+] leaves."
+
+const IMAGE: u32 = 7100
+const ASK_FILE: u32 = 7001
+const ASK_INLINE: u32 = 7002
+const TICK_NS: u64 = 250000000
+/// Draw again after this long, even if the terminal never says that it is done.
+const PATIENCE_NS: u64 = 1000000000
+
+struct Settings { host: str, port: u16, lossless: bool, view_only: bool, picture: bv.Picture, inline_only: bool, user: str, password: Option<str> }
+
+struct View {
+    k: bv.Kitty
+    size: std.sys.Winsize
+    /// The terminal can show pictures, and everything it was asked is answered.
+    ready: bool
+    able: bool
+    waiting: bool
+    since: u64
+    dirty: bool
+    quit: bool
+    note: str
+}
+
+/// `host`, `host:display` or `host::port`.
+fn address(s: str) -> (str, u16) fails { std.Malformed, std.Overflow } {
+    let two: u64 = s.find("::") ?? s.len()
+    if two < s.len() { return (s[0..two].clone(), std.num.parse_u64(s[two + 2..s.len()])?.to_u16()) }
+    let one: u64 = s.find(":") ?? s.len()
+    if one == s.len() { return (s.clone(), 5900) }
+    let n: u64 = std.num.parse_u64(s[one + 1..s.len()])?
+    (s[0..one].clone(), (if n < 100 { 5900 + n } else { n }).to_u16())
+}
+
+fn settings() -> Option<Settings> needs { std.sys.Env } fails { std.Malformed, std.Overflow } {
+    let kitty: bool = std.sys.Env.var("KITTY_WINDOW_ID").is_some() || (std.sys.Env.var("TERM") ?? "").contains("kitty")
+    let r: Settings = Settings {
+        host: "", port: 5900, lossless: false, view_only: false, picture: if kitty { .Frames } else { .Tiles }
+        inline_only: false, user: "", password: std.sys.Env.var("VNC_PASSWORD")
+    }
+    let a: Vec<str> = std.os.args()
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] == "--lossless" { r.lossless = true }
+        else if a[i] == "--view-only" { r.view_only = true }
+        else if a[i] == "--tiles" { r.picture = .Tiles }
+        else if a[i] == "--frames" { r.picture = .Frames }
+        else if a[i] == "--inline" { r.inline_only = true }
+        else if a[i] == "--user" && i + 1 < a.len() {
+            i += 1
+            r.user = a[i].clone()
+        }
+        else if a[i].starts_with("-") || !r.host.is_empty() { return .None }
+        else {
+            let (host, port) = address(a[i])?
+            r.host = host
+            r.port = port
+        }
+        i += 1
+    }
+    if r.host.is_empty() { .None } else { .Some(r) }
+}
+
+fn dial(host: str, port: u16) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.sys.DnsError, std.Malformed } {
+    let all: Vec<std.sys.SocketAddr> = std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(host)?, port)?
+    let i: u64 = 0
+    while i + 1 < all.len() {
+        // `localhost` is often two addresses, of which one listens.
+        let fd = try std.sys.Net.connect(all[i], .Some(std.os.Timespec { sec: 5, nsec: 0 }))
+        match move fd {
+            .Ok(f) => { return f }
+            .Err(_) => {}
+        }
+        i += 1
+    }
+    if all.len() == 0 { fail std.sys.DnsError.NotFound { host: host.clone() } }
+    std.sys.Net.connect(all[i], .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+}
+
+/// Tells the encoder where the picture goes. The last row is for the status.
+fn View.layout(mut v: View, s: bv.Session) {
+    let cols: u64 = v.size.cols.to_u64()
+    let rows: u64 = std.num.max(v.size.rows.to_u64(), 2) - 1
+    if cols == 0 { return }
+    // Terminals that don't tell their size in pixels mostly have cells like these.
+    let cw: u64 = if v.size.x_pixels == 0 { 10 } else { v.size.x_pixels.to_u64() / cols }
+    let ch: u64 = if v.size.y_pixels == 0 { 20 } else { v.size.y_pixels.to_u64() / v.size.rows.to_u64() }
+    v.k.place(s.width, s.height, cols, rows, cw, ch)
+    v.dirty = s.updates > 0
+}
+
+fn View.status(v: View, s: bv.Session, mut out: Vec<u8>) {
+    let name: str = std.text.from_utf8_lossy(s.name)
+    out.push_str("\u{1b}[${v.size.rows};1H\u{1b}[7m ")
+    // Nothing the server says may act on the terminal.
+    let n: u64 = 0
+    let room: u64 = std.num.max(v.size.cols.to_u64(), 44) - 42
+    for c in name.chars() { if c >= 32 && c != 127 && !(c >= 128 && c < 160) && n < room { let _ = out.push_scalar(c); n += 1 } }
+    out.push_str("  ${s.width}x${s.height}  Ctrl+] leaves  ${v.note}\u{1b}[0m\u{1b}[K")
+}
+
+/// Reacts to what the session reported.
+fn View.session_events(mut v: View, mut s: bv.Session, o: Settings, mut out: Vec<u8>) fails { Ended } {
+    let list: Vec<bv.Event> = std.mem.take(mut s.events)
+    for e in list {
+        match e.kind {
+            .Connected | .Resize => {
+                v.layout(s)
+                v.k.remove(mut out)
+                out.push_str("\u{1b}[2J")
+                v.status(s, mut out)
+            }
+            .Name => v.status(s, mut out)
+            .Frame => { v.dirty = true }
+            .Bell => out.push_byte(7)
+            .Clipboard => {
+                let b: str = std.enc.base64_str(e.text, std.enc.Base64.Standard)
+                out.push_str("\u{1b}]52;c;$b\u{1b}\\")
+            }
+            .Refused => { fail Ended { why: "the server refused: ${std.text.from_utf8_lossy(e.text)}" } }
+            .Failed => { fail Ended { why: "the connection made no sense: ${std.text.from_utf8_lossy(e.text)}" } }
+            .Credentials => { if o.password is .None { fail Ended { why: "the server wants a password: set VNC_PASSWORD" } } }
+            .Cursor | .Abilities => {}
+        }
+    }
+}
+
+@derive(Show)
+struct Ended { why: str }
+
+fn View.terminal_events(mut v: View, mut t: bv.Terminal, mut s: bv.Session, o: Settings) fails { Ended } {
+    let list: Vec<bv.TermEvent> = std.mem.take(mut t.events)
+    for e in list {
+        match e.kind {
+            .Drawn => {
+                if e.a == ASK_FILE { if e.b == 1 && !o.inline_only { v.k.compress = false } else { v.k.prefix = "" } }
+                else if e.a == ASK_INLINE { v.able = e.b == 1 }
+                else {
+                    v.waiting = false
+                    if e.b == 0 { v.note = "(the terminal refused a picture)" }
+                }
+            }
+            .Attributes => {
+                if v.ready { continue }
+                if !v.able { fail Ended { why: "this terminal has no kitty graphics protocol" } }
+                // No answer about the file is a no.
+                if v.k.compress { v.k.prefix = "" }
+                v.ready = true
+            }
+            .Key => {
+                if e.b == 1 && e.a == ']' && (e.c & 4) != 0 {
+                    v.quit = true
+                    return
+                }
+                if !o.view_only { s.key(e.a, 0, e.b == 1) }
+            }
+            .Mouse => {
+                if o.view_only || v.size.cols == 0 { continue }
+                let cw: u64 = if t.pixels { 1 } else { std.num.max(v.size.x_pixels.to_u64() / v.size.cols.to_u64(), 1) }
+                let ch: u64 = if t.pixels { 1 } else { std.num.max(v.size.y_pixels.to_u64() / v.size.rows.to_u64(), 1) }
+                let (x, y) = v.k.locate(e.a.to_u64() * cw + cw / 2, e.b.to_u64() * ch + ch / 2)
+                s.pointer(x, y, e.c)
+            }
+            .Paste => {
+                if o.view_only { continue }
+                let text: str = std.text.from_utf8_lossy(e.text)
+                for c in text.chars() {
+                    s.key(bv.keysym_of(c), 0, true)
+                    s.key(bv.keysym_of(c), 0, false)
+                }
+            }
+        }
+    }
+}
+
+fn watch(tty: std.os.Fd, net: std.os.Fd, o: Settings, mut s: bv.Session, mut v: View) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, Ended } {
+    let t: bv.Terminal = bv.Terminal.new()
+    let fb: Vec<u8> = []
+    let out: Vec<u8> = []
+    let poll: std.sys.Poller = std.sys.Poll.open()?
+    let read: std.sys.Interest = std.sys.Interest.of(std.sys.InterestFlag.Readable)
+    std.sys.Poll.register_fd(mut poll, tty.borrow(), std.sys.Token { raw: 1 }, read)?
+    std.sys.Poll.register_fd(mut poll, net.borrow(), std.sys.Token { raw: 2 }, read)?
+    let events: Vec<std.sys.PollEvent> = []
+    let from_net: std.bytes.Bytes = std.bytes.Bytes.with_capacity(262144)
+    let from_tty: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+
+    // Ask what works. A small file, then the same inline, then something every terminal answers.
+    out.push_str(bv.TERM_START)
+    let probe: str = "${v.k.prefix}probe"
+    std.sys.Fs.write(probe, [0u8, 0, 0])?
+    let name: str = std.enc.base64_str(std.bytes.of_str(probe), std.enc.Base64.Standard)
+    out.push_str("\u{1b}_Gi=$ASK_FILE,s=1,v=1,a=q,f=24,t=t;$name\u{1b}\\\u{1b}_Gi=$ASK_INLINE,s=1,v=1,a=q,f=24;AAAA\u{1b}\\\u{1b}[c")
+    std.sys.Fs.write_all(tty, out)?
+    out.clear()
+
+    while !v.quit {
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(TICK_NS))?
+        for e in events {
+            if e.token.raw == 1 {
+                from_tty.clear()
+                if std.sys.Fs.read_some(tty, mut from_tty)? == 0 { return }
+                t.feed(from_tty)
+            } else {
+                from_net.clear()
+                if std.sys.Net.recv_upto(net, mut from_net, 1048576)? == 0 { fail Ended { why: "the server closed the connection" } }
+                s.feed_parallel(from_net, mut fb)
+                while fb.len() != s.frame_bytes() {
+                    fb = Vec.zeroed_u8(s.frame_bytes())
+                    s.feed([], mut fb)
+                }
+            }
+        }
+        v.terminal_events(mut t, mut s, o)?
+        v.session_events(mut s, o, mut out)?
+        let size: std.sys.Winsize = std.sys.Tty.winsize(tty)?
+        if size != v.size {
+            v.size = size
+            v.k.remove(mut out)
+            out.push_str("\u{1b}[2J")
+            v.layout(s)
+            v.status(s, mut out)
+        }
+        if s.out.len() > 0 {
+            std.sys.Net.send(net, s.out)?
+            s.out.clear()
+        }
+        let now: u64 = std.sys.Clock.now()
+        if v.ready && v.dirty && (!v.waiting || now - v.since > PATIENCE_NS) {
+            if v.k.draw(fb, s.damage, mut out) {
+                v.waiting = true
+                v.since = now
+            }
+            s.damage.clear()
+            v.dirty = false
+            for f in v.k.files { std.sys.Fs.write(f.path, f.data)? }
+            v.k.files.clear()
+        }
+        if out.len() > 0 {
+            std.sys.Fs.write_all(tty, out)?
+            out.clear()
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let given: Option<Settings> = settings() ?? .None
+        let .Some(o) = given else {
+            std.sys.Stdio.eprintln(HELP)
+            return 2
+        }
+        let why: str = try {
+            let net: std.os.Fd = dial(o.host, o.port)?
+            defer std.sys.Net.close_quiet(move net)
+            let tty: std.os.Fd = std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move tty)
+            let s: bv.Session = bv.Session.new(bv.Options { quality: if o.lossless { -1 } else { 7 }, stream: false, cursor: false })
+            if o.password is .Some(p) { s.credentials(std.bytes.of_str(o.user), std.bytes.of_str(p)) }
+            let k: bv.Kitty = bv.Kitty.new(IMAGE)
+            k.picture = o.picture
+            k.prefix = "/dev/shm/tty-graphics-protocol-bvnc-${std.sys.Clock.now()}-"
+            let v: View = View {
+                k: move k, size: std.sys.Tty.winsize(tty)?, ready: false, able: false, waiting: false, since: 0
+                dirty: false, quit: false, note: ""
+            }
+            let mode: std.sys.TtyMode = std.sys.Tty.raw_mode(tty)?
+            let end: str = try { watch(tty, net, o, mut s, mut v)?; "" } catch {
+                Ended { why } => why
+                std.sys.IoError { path, .. } => "I/O failed: $path"
+            }
+            let out: Vec<u8> = []
+            v.k.remove(mut out)
+            out.push_str(bv.TERM_STOP)
+            std.sys.Fs.write_all(tty, out)?
+            std.sys.Tty.restore(tty, mode)?
+            end
+        } catch {
+            std.sys.IoError { path, .. } => "could not connect to ${o.host}, port ${o.port} $path"
+            std.sys.DnsError.NotFound { .. } => "there is no host ${o.host}"
+            _ => "could not reach ${o.host}"
+        }
+        if why.is_empty() { return 0 }
+        std.sys.Stdio.eprintln("bvnc: $why")
+        1
+    }
+}

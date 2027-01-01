@@ -1,0 +1,7 @@
+/// `bv`: a VNC (RFB) client without I/O. Bytes in, pixels and bytes out. Its only capability is threads.
+Package {
+    name: "bv"
+    src: "."
+    caps: [.Scheduler]
+    ffi: Ffi { symbols: ["bv_*"] }
+}

@@ -1,0 +1,262 @@
+/// Shows a framebuffer in a terminal through the kitty graphics protocol. Without I/O: `draw` appends
+/// escape codes to a buffer, and names files to write first when the terminal is on this machine.
+namespace bv
+
+@derive(Copy, Eq, Show)
+pub enum Picture {
+    /// One image whose changed parts are edited in place. kitty can; few others.
+    Frames
+    /// A grid of small images, replaced one by one. For every terminal with the protocol.
+    Tiles
+}
+
+pub struct TempFile { pub path: str, pub data: Vec<u8> }
+
+pub struct Kitty {
+    pub picture: Picture
+    /// Compress with zlib. Worth it over a network, not on this machine.
+    pub compress: bool
+    /// When not empty, pixels travel in files whose paths start with this. It must name a temporary folder
+    /// and contain `tty-graphics-protocol`. The terminal deletes them.
+    pub prefix: str
+    /// Files to write before sending the escape codes that name them.
+    pub files: Vec<TempFile>
+    id: u32
+    serial: u64
+    shown: bool
+    width: u64
+    height: u64
+    /// Where the picture goes: first cell, size in cells, and the size of a cell in pixels.
+    col: u64
+    row: u64
+    cols: u64
+    rows: u64
+    cell_w: u64
+    cell_h: u64
+    /// Which of its two ids each tile uses, so that the new image is up before the old one goes.
+    flip: Vec<bool>
+    rgb: Vec<u8>
+    packed: Vec<u8>
+}
+
+const TILE_COLS: u64 = 16
+const TILE_ROWS: u64 = 8
+/// Base64 bytes per escape code, as the protocol allows at most.
+const CHUNK: u64 = 4096
+
+/// `id` names the image; tiles use the ids that follow it.
+pub fn Kitty.new(id: u32) -> Kitty {
+    Kitty {
+        picture: .Frames, compress: true, prefix: "", files: [], id, serial: 0, shown: false, width: 0, height: 0
+        col: 0, row: 0, cols: 0, rows: 0, cell_w: 1, cell_h: 1, flip: [], rgb: [], packed: []
+    }
+}
+
+/// Fits a `width` by `height` picture into `cols` by `rows` cells from the top left, keeping its shape.
+/// The next `draw` shows all of it.
+pub fn Kitty.place(mut k: Kitty, width: u64, height: u64, cols: u64, rows: u64, cell_w: u64, cell_h: u64) {
+    k.width = width
+    k.height = height
+    k.cell_w = std.num.max(cell_w, 1)
+    k.cell_h = std.num.max(cell_h, 1)
+    k.shown = false
+    if width == 0 || height == 0 || cols == 0 || rows == 0 {
+        k.cols = 0
+        k.rows = 0
+        return
+    }
+    let w: u64 = cols * k.cell_w
+    let h: u64 = rows * k.cell_h
+    // Never larger than its own pixels, which would only blur it.
+    let num: u64 = w
+    let den: u64 = width
+    if h * width < w * height {
+        num = h
+        den = height
+    }
+    if num > den {
+        num = 1
+        den = 1
+    }
+    k.cols = std.num.clamp((width * num / den + k.cell_w - 1) / k.cell_w, 1, cols)
+    k.rows = std.num.clamp((height * num / den + k.cell_h - 1) / k.cell_h, 1, rows)
+    k.col = (cols - k.cols) / 2
+    k.row = (rows - k.rows) / 2
+}
+
+/// The framebuffer pixel under a pixel of the terminal, kept inside the picture.
+pub fn Kitty.locate(k: Kitty, px: u64, py: u64) -> (u32, u32) {
+    if k.cols == 0 || k.width == 0 || k.height == 0 { return (0, 0) }
+    let x: u64 = std.num.max(px, k.col * k.cell_w) - k.col * k.cell_w
+    let y: u64 = std.num.max(py, k.row * k.cell_h) - k.row * k.cell_h
+    (std.num.min(x * k.width / (k.cols * k.cell_w), k.width - 1).to_u32(), std.num.min(y * k.height / (k.rows * k.cell_h), k.height - 1).to_u32())
+}
+
+/// Appends what shows the changed areas. The terminal answers the last command, so wait for that before the
+/// next `draw`. Returns false if there was nothing to draw.
+pub fn Kitty.draw(mut k: Kitty, fb: [u8], damage: [Rect], mut out: Vec<u8>) -> bool {
+    if k.cols == 0 || fb.len() != k.width * k.height * 4 { return false }
+    match k.picture {
+        .Frames => k.draw_frames(fb, damage, mut out)
+        .Tiles => k.draw_tiles(fb, damage, mut out)
+    }
+}
+
+fn Kitty.draw_frames(mut k: Kitty, fb: [u8], damage: [Rect], mut out: Vec<u8>) -> bool {
+    if !k.shown {
+        k.shown = true
+        k.cursor(k.col, k.row, mut out)
+        let head: str = "a=T,i=${k.id},p=1,c=${k.cols},r=${k.rows},C=1,s=${k.width},v=${k.height}"
+        k.send(fb, Rect { x: 0, y: 0, w: k.width, h: k.height }, head, "a=T", true, mut out)
+        return true
+    }
+    let list: Vec<Rect> = merged(damage)
+    for i in 0..list.len() {
+        let r: Rect = list[i]
+        k.send(fb, r, "a=f,i=${k.id},r=1,X=1,x=${r.x},y=${r.y},s=${r.w},v=${r.h}", "a=f", i + 1 == list.len(), mut out)
+    }
+    list.len() > 0
+}
+
+fn Kitty.draw_tiles(mut k: Kitty, fb: [u8], damage: [Rect], mut out: Vec<u8>) -> bool {
+    let across: u64 = (k.cols + TILE_COLS - 1) / TILE_COLS
+    let down: u64 = (k.rows + TILE_ROWS - 1) / TILE_ROWS
+    let n: u64 = across * down
+    let all: bool = !k.shown
+    if k.flip.len() != n { k.flip = Vec.filled<bool>(n, false) }
+    k.shown = true
+    let changed: Vec<u64> = []
+    for i in 0..n {
+        let r: Rect = k.tile(i, across)
+        if all || damage_touches(damage, r) { changed.push(i) }
+    }
+    for j in 0..changed.len() {
+        let i: u64 = changed[j]
+        let r: Rect = k.tile(i, across)
+        let c: u64 = i % across * TILE_COLS
+        let w: u64 = i / across * TILE_ROWS
+        let old: u64 = k.id.to_u64() + i * 2 + (if k.flip[i] { 1u64 } else { 0u64 })
+        k.flip[i] = !k.flip[i]
+        let id: u64 = k.id.to_u64() + i * 2 + (if k.flip[i] { 1u64 } else { 0u64 })
+        k.cursor(k.col + c, k.row + w, mut out)
+        let cells: str = "c=${std.num.min(TILE_COLS, k.cols - c)},r=${std.num.min(TILE_ROWS, k.rows - w)}"
+        k.send(fb, r, "a=T,i=$id,p=1,$cells,C=1,s=${r.w},v=${r.h}", "a=T", j + 1 == changed.len(), mut out)
+        out.push_str("\u{1b}_Ga=d,d=I,i=$old,q=2\u{1b}\\")
+    }
+    changed.len() > 0
+}
+
+/// The part of the framebuffer that the `i`-th tile shows.
+fn Kitty.tile(k: Kitty, i: u64, across: u64) -> Rect {
+    let c: u64 = i % across * TILE_COLS
+    let r: u64 = i / across * TILE_ROWS
+    let x: u64 = c * k.width / k.cols
+    let y: u64 = r * k.height / k.rows
+    let x1: u64 = std.num.min(c + TILE_COLS, k.cols) * k.width / k.cols
+    let y1: u64 = std.num.min(r + TILE_ROWS, k.rows) * k.height / k.rows
+    Rect { x, y, w: std.num.max(x1 - x, 1), h: std.num.max(y1 - y, 1) }
+}
+
+fn damage_touches(damage: [Rect], r: Rect) -> bool {
+    for d in damage { if d.x < r.x + r.w && r.x < d.x + d.w && d.y < r.y + r.h && r.y < d.y + d.h { return true } }
+    false
+}
+
+/// Joins areas as long as that adds few pixels: every command costs the terminal some time.
+fn merged(damage: [Rect]) -> Vec<Rect> {
+    let list: Vec<Rect> = []
+    for d in damage {
+        let r: Rect = d
+        let i: u64 = 0
+        while i < list.len() {
+            let q: Rect = list[i]
+            let u: Rect = r.cover(q)
+            if u.w * u.h <= (r.w * r.h + q.w * q.h) * 5 / 4 + 4096 {
+                r = u
+                let _ = list.try_remove(i)
+                i = 0
+                continue
+            }
+            i += 1
+        }
+        list.push(r)
+    }
+    list
+}
+
+fn Kitty.cursor(k: Kitty, col: u64, row: u64, mut out: Vec<u8>) {
+    let _ = k.id
+    out.push_str("\u{1b}[${row + 1};${col + 1}H")
+}
+
+/// Appends the commands that carry the pixels of `r`. `head` goes on the first; the rest repeat `again`.
+fn Kitty.send(mut k: Kitty, fb: [u8], r: Rect, head: str, again: str, answer: bool, mut out: Vec<u8>) {
+    let size: u64 = r.w * r.h * 3
+    let quiet: str = if answer { "" } else { ",q=2" }
+    let data: Vec<u8> = std.mem.take(mut k.rgb)
+    if data.len() < size + 16 { data.resize_u8(size + 16, 0u8) }
+    for y in 0..r.h { row_to_rgb(mut data, y * r.w * 3, fb, ((r.y + y) * k.width + r.x) * 4, r.w) }
+    if !k.prefix.is_empty() {
+        k.serial += 1
+        let path: str = "${k.prefix}${k.serial}"
+        let name: str = std.enc.base64_str(std.bytes.of_str(path), std.enc.Base64.Standard)
+        out.push_str("\u{1b}_G$head,f=24,t=t$quiet;$name\u{1b}\\")
+        data.truncate(size)
+        k.files.push(TempFile { path, data: move data })
+        return
+    }
+    let zipped: bool = false
+    if k.compress && size > 64 {
+        k.packed.clear()
+        let _ = std.compress.deflate.deflate_zlib_level_into(data.view_of()[0..size], 1, mut k.packed)
+        zipped = k.packed.len() < size
+    }
+    if zipped { base64_chunks(k.packed, "$head,f=24,o=z$quiet", "$again$quiet", mut out) }
+    else { base64_chunks(data.view_of()[0..size], "$head,f=24$quiet", "$again$quiet", mut out) }
+    k.rgb = move data
+}
+
+fn base64_chunks(d: [u8], head: str, again: str, mut out: Vec<u8>) {
+    let step: u64 = CHUNK / 4 * 3
+    let at: u64 = 0
+    while at < d.len() {
+        let end: u64 = std.num.min(at + step, d.len())
+        let more: u64 = if end < d.len() { 1 } else { 0 }
+        out.push_str(if at == 0 { "\u{1b}_G$head,m=$more;" } else { "\u{1b}_G$again,m=$more;" })
+        let from: u64 = out.len()
+        out.resize_u8(from + std.enc.base64_encoded_len(end - at, std.enc.Base64.Standard), 0u8)
+        let _ = std.enc.base64_encode_into(d[at..end], std.enc.Base64.Standard, mut out.slice_mut(from, out.len()))
+        out.push_str("\u{1b}\\")
+        at = end
+    }
+}
+
+/// Takes the picture off the terminal and frees it there.
+pub fn Kitty.remove(mut k: Kitty, mut out: Vec<u8>) {
+    let last: u64 = k.id.to_u64() + k.flip.len() * 2
+    for id in k.id.to_u64()..last + 1 { out.push_str("\u{1b}_Ga=d,d=I,i=$id,q=2\u{1b}\\") }
+    k.shown = false
+}
+
+/// Packs 4-byte pixels to 3 bytes.
+@overflow(wrap)
+fn row_to_rgb(mut to: [u8], at: u64, fb: [u8], from: u64, n: u64) {
+    let pack: simd<u8, 16> = std.simd.u8x16.from_array([0u8, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255])
+    let i: u64 = 0
+    let t: u64 = at
+    let f: u64 = from
+    while i + 4 <= n {
+        std.simd.u8x16.store_slice(std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(fb, f), pack), mut to, t)
+        i += 4
+        t += 12
+        f += 16
+    }
+    while i < n {
+        to[t] = fb[f]
+        to[t + 1] = fb[f + 1]
+        to[t + 2] = fb[f + 2]
+        i += 1
+        t += 3
+        f += 4
+    }
+}

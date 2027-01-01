@@ -1,0 +1,1182 @@
+/// The client side of an RFB connection, without I/O. Give it what the server sent (`feed`), send what is
+/// in `out`, and read `events`. The caller owns the framebuffer: `width * height * 4` bytes of RGBA.
+namespace bv
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Version, Types, Tunnels, Auths, VenVersion, VenAck, VenTypes, Challenge, Waiting, Result, Reason, Init, Ready, Closed }
+
+@derive(Copy, Eq, Show)
+pub enum Auth { None, Vnc, Plain, Unix }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// The handshake is over. `a` x `b` is the size; the text is the desktop's name.
+    Connected
+    /// The framebuffer must become `a` x `b`. Nothing more is decoded until it is.
+    Resize
+    /// An update that changed pixels is complete; `damage` says where.
+    Frame
+    Bell
+    /// The server's clipboard, as UTF-8.
+    Clipboard
+    /// A new pointer image, `a` x `b` with its hot spot at `c`, `d`. The text is its RGBA pixels.
+    Cursor
+    Name
+    /// Call `credentials`. `a`: 1 when a user name is needed, plus 2 for a password.
+    Credentials
+    /// `a` is the server's status, the text its reason.
+    Refused
+    /// The stream made no sense or used something unsupported.
+    Failed
+    /// `abilities` changed.
+    Abilities
+}
+
+pub struct Event { pub kind: Kind, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0, pub d: u32 = 0, pub text: Vec<u8> = [], after: u64 = 0 }
+
+/// What the server turned out to support, as bits of `abilities`.
+pub const CAN_RESIZE: u32 = 1
+pub const CAN_POWER: u32 = 2
+pub const CAN_KEYCODES: u32 = 4
+pub const CAN_FENCE: u32 = 8
+pub const CAN_STREAM: u32 = 16
+pub const CAN_CLIPBOARD: u32 = 32
+pub const CAN_MORE_BUTTONS: u32 = 64
+
+@derive(Copy)
+pub struct Options {
+    pub shared: bool = true
+    /// The encoding to ask for first: Tight unless set.
+    pub encoding: i32 = 7
+    /// JPEG quality, 0 to 9; `-1` asks for lossless.
+    pub quality: i32 = 6
+    pub compression: i32 = 2
+    /// Let the server send updates without being asked, if it can.
+    pub stream: bool = true
+    /// Draw the pointer here instead of having the server draw it.
+    pub cursor: bool = true
+}
+
+const ENC_RAW: i32 = 0
+const ENC_COPY: i32 = 1
+const ENC_RRE: i32 = 2
+const ENC_CORRE: i32 = 4
+const ENC_HEXTILE: i32 = 5
+const ENC_ZLIB: i32 = 6
+const ENC_TIGHT: i32 = 7
+const ENC_ZLIBHEX: i32 = 8
+const ENC_TRLE: i32 = 15
+const ENC_ZRLE: i32 = 16
+const PSEUDO_SIZE: i32 = -223
+const PSEUDO_LAST: i32 = -224
+const PSEUDO_CURSOR: i32 = -239
+const PSEUDO_XCURSOR: i32 = -240
+const PSEUDO_KEYCODES: i32 = -258
+const PSEUDO_NAME: i32 = -307
+const PSEUDO_LAYOUT: i32 = -308
+const PSEUDO_POWER: i32 = -309
+const PSEUDO_FENCE: i32 = -312
+const PSEUDO_STREAM: i32 = -313
+const PSEUDO_ALPHA_CURSOR: i32 = -314
+const PSEUDO_BUTTONS: i32 = -316
+const PSEUDO_TIGHT_PLAIN: i32 = -317
+const PSEUDO_CLIPBOARD: i32 = -1063131698
+
+const CLIP_TEXT: u32 = 1
+const CLIP_CAPS: u32 = 0x1000000
+const CLIP_REQUEST: u32 = 0x2000000
+const CLIP_PEEK: u32 = 0x4000000
+const CLIP_NOTIFY: u32 = 0x8000000
+const CLIP_PROVIDE: u32 = 0x10000000
+
+const MAX_TEXT: u64 = 16777216
+const MAX_DAMAGE: u64 = 128
+const ZRLE_PIECE: u64 = 49152
+/// Two 8K screens. A server that claims more could make its clients run out of memory.
+const MAX_PIXELS: u64 = 67108864
+
+pub struct Session {
+    pub phase: Phase
+    pub width: u64
+    pub height: u64
+    pub name: Vec<u8>
+    /// Bytes to send. Take them and clear it.
+    pub out: Vec<u8>
+    pub events: Vec<Event>
+    /// Changed areas since they were last cleared.
+    pub damage: Vec<Rect>
+    pub abilities: u32
+    /// Updates decoded so far, with those that carried only a cursor or a size.
+    pub updates: u64
+    /// The update being decoded has changed pixels.
+    painted: bool
+    options: Options
+    user: Vec<u8>
+    password: Vec<u8>
+    has_user: bool
+    has_password: bool
+    minor: u32
+    auth: Auth
+    tight_security: bool
+    challenge: [u8; 16]
+    status: u32
+    /// Unread input, and how much of it must be there before another try makes sense.
+    inbox: Vec<u8>
+    need: u64
+    /// Rectangles left in this update, and the one being read.
+    rects: u64
+    in_rect: bool
+    r: Rect
+    enc: i32
+    /// Rows, tiles or subrectangles of it that are done, out of `parts`.
+    part: u64
+    parts: u64
+    colours: [u32; 2]
+    palette: Palette
+    streaming: bool
+    screen_id: u32
+    screen_flags: u32
+    clip_text: Vec<u8>
+    tight: [Inflate; 4]
+    zlib: Inflate
+    zrle: Inflate
+    hex_raw: Inflate
+    hex: Inflate
+    clip: Inflate
+    jpeg: Jpeg
+    /// How many threads `feed_parallel` may use. 0 means up to 8, as the machine has them.
+    pub threads: u64
+    batch: Batch
+    /// The host decodes the pictures: see `pictures_to_take`.
+    outside: bool
+}
+
+pub fn Session.new(options: Options) -> Session {
+    Session {
+        phase: .Version, width: 0, height: 0, name: [], out: [], events: [], damage: [], abilities: 0, updates: 0, painted: false
+        options, user: [], password: [], has_user: false, has_password: false, minor: 8, auth: .None
+        tight_security: false, challenge: [0u8; 16], status: 0, inbox: [], need: 0
+        rects: 0, in_rect: false, r: Rect { x: 0, y: 0, w: 0, h: 0 }, enc: 0, part: 0, parts: 0
+        colours: [0u32; 2], palette: Palette { colours: [0u32; 128], n: 0 }
+        streaming: false, screen_id: 0, screen_flags: 0, clip_text: []
+        tight: [Inflate.new(), Inflate.new(), Inflate.new(), Inflate.new()]
+        zlib: Inflate.new(), zrle: Inflate.new(), hex_raw: Inflate.new(), hex: Inflate.new(), clip: Inflate.new()
+        jpeg: Jpeg.new(), threads: 0, batch: Batch.new(), outside: false
+    }
+}
+
+fn Session.tell(mut s: Session, move e: Event) {
+    e.after = s.batch.next_id
+    s.events.push(move e)
+}
+
+/// Bytes the framebuffer must have. 0 until the size is known.
+pub fn Session.frame_bytes(s: Session) -> u64 { s.width * s.height * 4 }
+
+/// Takes bytes from the server, decodes all that is complete, and keeps the rest. When a `Resize` or
+/// `Connected` event asks for another framebuffer, call it again with that one, even without new bytes.
+pub fn Session.feed(mut s: Session, data: [u8], mut fb: [u8]) {
+    if s.phase == Phase.Closed { return }
+    s.batch.blocked = false
+    if s.inbox.len() == 0 {
+        let used: u64 = s.drain(data, 0, mut fb)
+        if used < data.len() { s.inbox.push_bytes(data[used..data.len()]) }
+        return
+    }
+    s.inbox.push_bytes(data)
+    if s.inbox.len() < s.need { return }
+    let all: Vec<u8> = std.mem.take(mut s.inbox)
+    let used: u64 = s.drain(all, 0, mut fb)
+    all.consume(used)
+    s.inbox = move all
+}
+
+/// `feed` with JPEG, Tight and ZRLE decoded on several threads. The pixels are the same.
+/// Only when something is damaged may events of what follows it come before `Failed`.
+pub fn Session.feed_parallel(mut s: Session, data: [u8], mut fb: [u8]) needs { std.tasks.Tasks } {
+    let width: u64 = std.num.min(std.tasks.Tasks.width(), if s.threads == 0 { 8 } else { s.threads })
+    if width < 2 { return s.feed(data, mut fb) }
+    if s.phase == Phase.Closed { return }
+    if s.inbox.len() == 0 {
+        let used: u64 = s.drain_parallel(data, mut fb, width)
+        if used < data.len() { s.inbox.push_bytes(data[used..data.len()]) }
+        return
+    }
+    s.inbox.push_bytes(data)
+    if s.inbox.len() < s.need { return }
+    let all: Vec<u8> = std.mem.take(mut s.inbox)
+    let used: u64 = s.drain_parallel(all, mut fb, width)
+    all.consume(used)
+    s.inbox = move all
+}
+
+/// Collects rectangles while going through the input, and decodes them when something needs their pixels,
+/// when there are many, and at the end.
+fn Session.drain_parallel(mut s: Session, d: [u8], mut fb: [u8], width: u64) -> u64 needs { std.tasks.Tasks } {
+    let at: u64 = 0
+    s.batch.collect = true
+    while true {
+        s.batch.blocked = false
+        at = s.drain(d, at, mut fb)
+        let blocked: bool = s.batch.blocked
+        try { s.finish_batch(d, mut fb, width)? } catch { e => {
+            if s.phase != Phase.Closed { s.fault("$e") }
+            at = d.len()
+        } }
+        if !blocked || s.phase == Phase.Closed { break }
+    }
+    s.batch.collect = false
+    at
+}
+
+fn Session.fault(mut s: Session, why: str) {
+    s.tell(Event { kind: .Failed, text: std.bytes.of_str(why) })
+    s.phase = .Closed
+}
+
+fn Session.drain(mut s: Session, d: [u8], from: u64, mut fb: [u8]) -> u64 {
+    let at: u64 = from
+    s.need = 0
+    while s.phase != Phase.Closed && s.phase != Phase.Waiting {
+        if s.phase == Phase.Ready && fb.len() != s.frame_bytes() { break }
+        let next: u64 = try { s.step(d, at, mut fb)? } catch { e => {
+            s.fault("$e")
+            d.len()
+        } }
+        if next == SHORT { break }
+        at = next
+    }
+    // `need` was counted from `at`, which moves to the front.
+    at
+}
+
+/// Asks to be called again when `n` more bytes from here have arrived.
+fn Session.wait(mut s: Session, n: u64) -> u64 { s.need = n; SHORT }
+
+fn be16(d: [u8], at: u64) -> u64 { std.bytes.load_u16_be(d, at).to_u64() }
+fn be32(d: [u8], at: u64) -> u64 { std.bytes.load_u32_be(d, at).to_u64() }
+
+fn Session.step(mut s: Session, d: [u8], at: u64, mut fb: [u8]) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    match s.phase {
+        .Ready => { if s.rects > 0 { s.rect(d, at, mut fb)? } else { s.message(d, at)? } }
+        .Version => {
+            if have < 12 { return s.wait(12) }
+            if d[at..at + 4] != b"RFB " { fail Fault.Corrupt }
+            let major: u64 = (d[at + 4].to_u64() & 15) * 100 + (d[at + 5].to_u64() & 15) * 10 + (d[at + 6].to_u64() & 15)
+            let minor: u64 = (d[at + 8].to_u64() & 15) * 100 + (d[at + 9].to_u64() & 15) * 10 + (d[at + 10].to_u64() & 15)
+            if major < 3 { fail Fault.Unsupported }
+            s.minor = if major > 3 || minor >= 8 { 8 } else if minor == 7 { 7 } else { 3 }
+            s.out.push_str(if s.minor == 8 { "RFB 003.008\n" } else if s.minor == 7 { "RFB 003.007\n" } else { "RFB 003.003\n" })
+            s.phase = .Types
+            at + 12
+        }
+        .Types => {
+            if s.minor == 3 {
+                if have < 4 { return s.wait(4) }
+                let t: u64 = be32(d, at)
+                if t == 0 { s.phase = .Reason } else if t == 1 { s.start(.None) } else if t == 2 { s.start(.Vnc) } else { fail Fault.Unsupported }
+                return at + 4
+            }
+            if have < 1 || have < 1 + d[at].to_u64() { return s.wait(2) }
+            let n: u64 = d[at].to_u64()
+            if n == 0 {
+                s.phase = .Reason
+                return at + 1
+            }
+            // The server lists what it prefers first.
+            for i in 0..n {
+                let t: u8 = d[at + 1 + i]
+                if t != 1 && t != 2 && t != 16 && t != 19 { continue }
+                s.out.push_byte(t)
+                if t == 1 { s.start(.None) } else if t == 2 { s.start(.Vnc) } else if t == 16 {
+                    s.tight_security = true
+                    s.phase = .Tunnels
+                } else { s.phase = .VenVersion }
+                return at + 1 + n
+            }
+            fail Fault.Unsupported
+        }
+        .Tunnels => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if n > 1024 { fail Fault.Corrupt }
+            if have < 4 + n * 16 { return s.wait(4 + n * 16) }
+            // Only the tunnel that is none.
+            if n > 0 { s.out.push_u32_be(0) }
+            s.phase = .Auths
+            at + 4 + n * 16
+        }
+        .Auths => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if n > 1024 { fail Fault.Corrupt }
+            if have < 4 + n * 16 { return s.wait(4 + n * 16) }
+            let end: u64 = at + 4 + n * 16
+            if n == 0 {
+                s.start(.None)
+                return end
+            }
+            for i in 0..n {
+                let c: u64 = be32(d, at + 4 + i * 16)
+                if c != 1 && c != 2 && c != 129 { continue }
+                s.out.push_u32_be(c.to_u32())
+                s.start(if c == 1 { Auth.None } else if c == 2 { Auth.Vnc } else { Auth.Unix })
+                return end
+            }
+            fail Fault.Unsupported
+        }
+        .VenVersion => {
+            if have < 2 { return s.wait(2) }
+            if d[at] == 0 && d[at + 1] < 2 { fail Fault.Unsupported }
+            s.out.push_u16_be(2)
+            s.phase = .VenAck
+            at + 2
+        }
+        .VenAck => {
+            if have < 1 { return s.wait(1) }
+            if d[at] != 0 { fail Fault.Unsupported }
+            s.phase = .VenTypes
+            at + 1
+        }
+        .VenTypes => {
+            if have < 1 || have < 1 + d[at].to_u64() * 4 { return s.wait(2) }
+            let n: u64 = d[at].to_u64()
+            for i in 0..n {
+                let t: u64 = be32(d, at + 1 + i * 4)
+                if t != 1 && t != 2 && t != 256 { continue }
+                s.out.push_u32_be(t.to_u32())
+                s.start(if t == 1 { Auth.None } else if t == 2 { Auth.Vnc } else { Auth.Plain })
+                return at + 1 + n * 4
+            }
+            fail Fault.Unsupported
+        }
+        .Challenge => {
+            if have < 16 { return s.wait(16) }
+            for i in 0u64..16u64 { s.challenge[i] = d[at + i] }
+            s.answer()
+            at + 16
+        }
+        .Result => {
+            if have < 4 { return s.wait(4) }
+            let v: u64 = be32(d, at)
+            if v == 0 { s.enter() } else {
+                s.status = v.to_u32()
+                if s.minor == 8 { s.phase = .Reason } else {
+                    s.tell(Event { kind: .Refused, a: s.status })
+                    s.phase = .Closed
+                }
+            }
+            at + 4
+        }
+        .Reason => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if n > 65536 { fail Fault.Corrupt }
+            if have < 4 + n { return s.wait(4 + n) }
+            s.tell(Event { kind: .Refused, a: if s.status == 0 { 1 } else { s.status }, text: d[at + 4..at + 4 + n].to_vec() })
+            s.phase = .Closed
+            at + 4 + n
+        }
+        .Init => {
+            if have < 24 { return s.wait(24) }
+            let n: u64 = be32(d, at + 20)
+            if n > MAX_TEXT { fail Fault.Corrupt }
+            let end: u64 = 24 + n
+            if s.tight_security {
+                if have < end + 8 { return s.wait(end + 8) }
+                let more: u64 = (be16(d, at + end) + be16(d, at + end + 2) + be16(d, at + end + 4)) * 16
+                end += 8 + more
+            }
+            if have < end { return s.wait(end) }
+            s.width = be16(d, at)
+            s.height = be16(d, at + 2)
+            if s.width * s.height > MAX_PIXELS { fail Fault.TooBig }
+            s.name = d[at + 24..at + 24 + n].to_vec()
+            s.phase = .Ready
+            s.push_format()
+            s.push_encodings()
+            s.request(false)
+            s.tell(Event { kind: .Connected, a: s.width.to_u32(), b: s.height.to_u32(), text: s.name.clone() })
+            at + end
+        }
+        .Waiting | .Closed => SHORT
+    }
+}
+
+// ── Security ──────────────────────────────────────────────────────────────────────────────────
+
+fn Session.start(mut s: Session, auth: Auth) {
+    s.auth = auth
+    match auth {
+        .None => { if s.minor == 8 { s.phase = .Result } else { s.enter() } }
+        .Vnc => { s.phase = .Challenge }
+        .Plain | .Unix => { s.answer() }
+    }
+}
+
+fn Session.enter(mut s: Session) {
+    s.out.push_byte(if s.options.shared { 1 } else { 0 })
+    s.phase = .Init
+}
+
+/// Answers the server with the credentials, or asks for them.
+fn Session.answer(mut s: Session) {
+    let user: bool = s.auth != Auth.Vnc && !s.has_user
+    if user || !s.has_password {
+        s.phase = .Waiting
+        s.tell(Event { kind: .Credentials, a: (if s.auth != Auth.Vnc { 1u32 } else { 0u32 }) + 2 })
+        return
+    }
+    if s.auth == Auth.Vnc {
+        let r: [u8; 16] = vnc_response(s.password, s.challenge)
+        s.out.push_bytes(r)
+    } else {
+        s.out.push_u32_be(s.user.len().to_u32())
+        s.out.push_u32_be(s.password.len().to_u32())
+        s.out.push_bytes(s.user)
+        s.out.push_bytes(s.password)
+    }
+    s.phase = .Result
+}
+
+/// Sets the user name and password, before connecting or after a `Credentials` event.
+pub fn Session.credentials(mut s: Session, user: [u8], password: [u8]) {
+    s.user = user.to_vec()
+    s.password = password.to_vec()
+    s.has_user = true
+    s.has_password = true
+    if s.phase == Phase.Waiting { s.answer() }
+}
+
+// ── Messages to the server ────────────────────────────────────────────────────────────────────
+
+fn Session.push_format(mut s: Session) {
+    // 32 bits, depth 24, little-endian, true colour, 255 each, red lowest.
+    s.out.push_bytes([0u8, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0])
+}
+
+fn Session.push_encodings(mut s: Session) {
+    let list: Vec<i32> = [s.options.encoding]
+    for e in [ENC_TIGHT, ENC_ZRLE, ENC_ZLIBHEX, ENC_ZLIB, ENC_TRLE, ENC_HEXTILE, ENC_CORRE, ENC_RRE, ENC_RAW] {
+        if e != s.options.encoding { list.push(e) }
+    }
+    list.insert(1, ENC_COPY) ?? ()
+    if s.options.quality >= 0 { list.push(-32 + std.num.min(s.options.quality, 9)) }
+    if s.options.compression >= 0 { list.push(-256 + std.num.min(s.options.compression, 9)) }
+    if s.options.cursor {
+        list.push(PSEUDO_ALPHA_CURSOR)
+        list.push(PSEUDO_CURSOR)
+        list.push(PSEUDO_XCURSOR)
+    }
+    for e in [PSEUDO_LAST, PSEUDO_SIZE, PSEUDO_LAYOUT, PSEUDO_NAME, PSEUDO_KEYCODES, PSEUDO_BUTTONS, PSEUDO_POWER, PSEUDO_TIGHT_PLAIN, PSEUDO_CLIPBOARD, PSEUDO_FENCE] { list.push(e) }
+    if s.options.stream { list.push(PSEUDO_STREAM) }
+    s.out.push_byte(2)
+    s.out.push_byte(0)
+    s.out.push_u16_be(list.len().to_u16())
+    for e in list { s.out.push_u32_be(e.to_u32()) }
+}
+
+/// Changes quality, compression or encoding, also while connected.
+pub fn Session.configure(mut s: Session, options: Options) {
+    s.options = options
+    if s.phase == Phase.Ready { s.push_encodings() }
+}
+
+/// Asks for the whole screen, or for what changed.
+pub fn Session.request(mut s: Session, changes_only: bool) {
+    s.out.push_byte(3)
+    s.out.push_byte(if changes_only { 1 } else { 0 })
+    s.out.push_u32_be(0)
+    s.out.push_u16_be(s.width.to_u16())
+    s.out.push_u16_be(s.height.to_u16())
+}
+
+fn Session.start_stream(mut s: Session) {
+    s.streaming = true
+    s.out.push_byte(150)
+    s.out.push_byte(1)
+    s.out.push_u32_be(0)
+    s.out.push_u16_be(s.width.to_u16())
+    s.out.push_u16_be(s.height.to_u16())
+}
+
+/// Presses or releases a key. `code` is its XT scan code (0xe0 xx as 0x80 | xx), or 0 if unknown.
+pub fn Session.key(mut s: Session, keysym: u32, code: u32, down: bool) {
+    if s.phase != Phase.Ready { return }
+    if code != 0 && (s.abilities & CAN_KEYCODES) != 0 {
+        s.out.push_byte(255)
+        s.out.push_byte(0)
+        s.out.push_u16_be(if down { 1 } else { 0 })
+        s.out.push_u32_be(keysym)
+        s.out.push_u32_be(code)
+    } else if keysym != 0 {
+        s.out.push_byte(4)
+        s.out.push_byte(if down { 1 } else { 0 })
+        s.out.push_u16_be(0)
+        s.out.push_u32_be(keysym)
+    }
+}
+
+/// Moves the pointer. Buttons, from bit 0: left, middle, right, wheel up, down, left, right, back, forward.
+pub fn Session.pointer(mut s: Session, x: u32, y: u32, buttons: u32) {
+    if s.phase != Phase.Ready || s.width == 0 || s.height == 0 { return }
+    let px: u16 = std.num.min(x.to_u64(), s.width - 1).to_u16()
+    let py: u16 = std.num.min(y.to_u64(), s.height - 1).to_u16()
+    let more: bool = (s.abilities & CAN_MORE_BUTTONS) != 0
+    s.out.push_byte(5)
+    if more { s.out.push_byte(((buttons & 127) | (if buttons > 127 { 128u32 } else { 0u32 })).to_u8()) }
+    else { s.out.push_byte((buttons & 255).to_u8()) }
+    s.out.push_u16_be(px)
+    s.out.push_u16_be(py)
+    if more && buttons > 127 { s.out.push_byte(((buttons >> 7) & 3).to_u8()) }
+}
+
+/// Offers UTF-8 text to the server's clipboard.
+pub fn Session.set_clipboard(mut s: Session, text: [u8]) {
+    if s.phase != Phase.Ready { return }
+    if (s.abilities & CAN_CLIPBOARD) != 0 {
+        s.clip_text = text.to_vec()
+        s.push_clip(CLIP_NOTIFY | CLIP_TEXT, [])
+        return
+    }
+    // Latin-1, where anything else becomes a question mark.
+    let t: Vec<u8> = []
+    let u: str = std.text.from_utf8_lossy(text)
+    for c in u.chars() { if c != 13 { t.push_byte(if c < 256 { c.to_u8() } else { '?' }) } }
+    s.out.push_byte(6)
+    s.out.push_u24_be(0)
+    s.out.push_u32_be(t.len().to_u32())
+    s.out.push_bytes(t)
+}
+
+fn Session.push_clip(mut s: Session, flags: u32, body: [u8]) {
+    s.out.push_byte(6)
+    s.out.push_u24_be(0)
+    s.out.push_u32_be((0 - (4 + body.len().to_i64())).to_u32())
+    s.out.push_u32_be(flags)
+    s.out.push_bytes(body)
+}
+
+/// Asks for another desktop size. The server may say no. Returns false if it can't do it at all.
+pub fn Session.resize(mut s: Session, width: u32, height: u32) -> bool {
+    if s.phase != Phase.Ready || (s.abilities & CAN_RESIZE) == 0 || width == 0 || height == 0 { return false }
+    s.out.push_byte(251)
+    s.out.push_byte(0)
+    s.out.push_u16_be(width.to_u16())
+    s.out.push_u16_be(height.to_u16())
+    s.out.push_byte(1)
+    s.out.push_byte(0)
+    s.out.push_u32_be(s.screen_id)
+    s.out.push_u32_be(0)
+    s.out.push_u16_be(width.to_u16())
+    s.out.push_u16_be(height.to_u16())
+    s.out.push_u32_be(s.screen_flags)
+    true
+}
+
+/// 2 shuts the machine down, 3 reboots it, 4 resets it.
+pub fn Session.power(mut s: Session, what: u8) {
+    if s.phase != Phase.Ready || (s.abilities & CAN_POWER) == 0 { return }
+    s.out.push_bytes([250u8, 0, 1, what])
+}
+
+// ── Messages from the server ──────────────────────────────────────────────────────────────────
+
+fn Session.gain(mut s: Session, ability: u32) {
+    if (s.abilities & ability) != 0 { return }
+    s.abilities = s.abilities | ability
+    s.tell(Event { kind: .Abilities, a: s.abilities })
+}
+
+fn Session.message(mut s: Session, d: [u8], at: u64) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    if have < 1 { return s.wait(1) }
+    match d[at] {
+        0 => {
+            if have < 4 { return s.wait(4) }
+            s.rects = be16(d, at + 2)
+            s.in_rect = false
+            // Asking now rather than afterwards lets the server work while this is decoded.
+            if !s.streaming { s.request(true) }
+            if s.rects == 0 { s.finish() }
+            at + 4
+        }
+        1 => {
+            if have < 6 { return s.wait(6) }
+            let n: u64 = 6 + be16(d, at + 4) * 6
+            if have < n { return s.wait(n) }
+            at + n
+        }
+        2 => {
+            s.tell(Event { kind: .Bell })
+            at + 1
+        }
+        3 => {
+            if have < 8 { return s.wait(8) }
+            let n: u64 = be32(d, at + 4)
+            if n < 0x80000000 {
+                if n > MAX_TEXT { fail Fault.TooBig }
+                if have < 8 + n { return s.wait(8 + n) }
+                let t: Vec<u8> = []
+                for c in d[at + 8..at + 8 + n] { let _ = t.push_scalar(c.to_u32()) }
+                s.tell(Event { kind: .Clipboard, text: move t })
+                return at + 8 + n
+            }
+            let m: u64 = 0x100000000 - n
+            if m < 4 { fail Fault.Corrupt }
+            if m > MAX_TEXT { fail Fault.TooBig }
+            if have < 8 + m { return s.wait(8 + m) }
+            s.clipboard_message(be32(d, at + 8).to_u32(), d[at + 12..at + 8 + m])?
+            at + 8 + m
+        }
+        150 => {
+            // The first one says that the server can; later ones that it stopped.
+            if (s.abilities & CAN_STREAM) == 0 {
+                s.gain(CAN_STREAM)
+                if s.options.stream { s.start_stream() }
+            } else {
+                s.streaming = false
+                s.request(true)
+            }
+            at + 1
+        }
+        248 => {
+            if have < 9 { return s.wait(9) }
+            let n: u64 = d[at + 8].to_u64()
+            if n > 64 { fail Fault.Corrupt }
+            if have < 9 + n { return s.wait(9 + n) }
+            let flags: u64 = be32(d, at + 4)
+            s.gain(CAN_FENCE)
+            if (flags >> 31) == 1 {
+                s.out.push_u32_be(0xf8000000)
+                s.out.push_u32_be((flags & 7).to_u32())
+                s.out.push_bytes(d[at + 8..at + 9 + n])
+            }
+            at + 9 + n
+        }
+        250 => {
+            if have < 4 { return s.wait(4) }
+            if d[at + 3] == 1 { s.gain(CAN_POWER) }
+            at + 4
+        }
+        _ => { fail Fault.Unsupported }
+    }
+}
+
+fn Session.clipboard_message(mut s: Session, flags: u32, body: [u8]) fails { Fault } {
+    if (flags & CLIP_CAPS) != 0 {
+        s.gain(CAN_CLIPBOARD)
+        // Size 0 for text: always announce it first.
+        s.push_clip(CLIP_CAPS | CLIP_REQUEST | CLIP_PEEK | CLIP_NOTIFY | CLIP_PROVIDE | CLIP_TEXT, [0u8, 0, 0, 0])
+    } else if (flags & CLIP_NOTIFY) != 0 {
+        if (flags & CLIP_TEXT) != 0 { s.push_clip(CLIP_REQUEST | CLIP_TEXT, []) }
+    } else if (flags & CLIP_PEEK) != 0 {
+        s.push_clip(CLIP_NOTIFY | (if s.clip_text.len() > 0 { CLIP_TEXT } else { 0u32 }), [])
+    } else if (flags & CLIP_REQUEST) != 0 {
+        if (flags & CLIP_TEXT) == 0 { return }
+        let raw: Vec<u8> = []
+        raw.push_u32_be(0)
+        for c in s.clip_text {
+            if c == '\n' { raw.push_byte('\r') }
+            if c != '\r' { raw.push_byte(c) }
+        }
+        raw.push_byte(0)
+        raw.put_u32_be(0, (raw.len() - 4).to_u32())
+        let z: Vec<u8> = std.compress.deflate.deflate_zlib(raw)
+        s.push_clip(CLIP_PROVIDE | CLIP_TEXT, z)
+    } else if (flags & CLIP_PROVIDE) != 0 && (flags & CLIP_TEXT) != 0 {
+        s.clip.reset()
+        let from: u64 = s.clip.feed(body, MAX_TEXT)?
+        let got: [u8] = s.clip.out.view_of()[from..s.clip.at]
+        if got.len() < 4 { fail Fault.Corrupt }
+        let n: u64 = be32(got, 0)
+        if n > got.len() - 4 { fail Fault.Corrupt }
+        let t: Vec<u8> = []
+        for c in got[4..4 + n] { if c != '\r' && c != 0 { t.push_byte(c) } }
+        s.tell(Event { kind: .Clipboard, text: move t })
+    }
+}
+
+/// The end of an update.
+fn Session.finish(mut s: Session) {
+    s.rects = 0
+    s.updates += 1
+    if s.painted { s.tell(Event { kind: .Frame }) }
+    s.painted = false
+}
+
+fn Session.touch(mut s: Session, r: Rect) {
+    if r.w == 0 || r.h == 0 { return }
+    s.painted = true
+    let n: u64 = s.damage.len()
+    // Servers send wide areas as stacked or adjoining pieces: join those.
+    if n > 0 {
+        let p: Rect = s.damage[n - 1]
+        if p.x == r.x && p.w == r.w && p.y + p.h == r.y {
+            s.damage[n - 1].h = p.h + r.h
+            return
+        }
+        if p.y == r.y && p.h == r.h && p.x + p.w == r.x {
+            s.damage[n - 1].w = p.w + r.w
+            return
+        }
+    }
+    if n < MAX_DAMAGE {
+        s.damage.push(r)
+        return
+    }
+    let u: Rect = r
+    for q in s.damage { u = u.cover(q) }
+    s.damage.clear()
+    s.damage.push(u)
+}
+
+pub fn Rect.cover(a: Rect, b: Rect) -> Rect {
+    let x: u64 = std.num.min(a.x, b.x)
+    let y: u64 = std.num.min(a.y, b.y)
+    Rect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+// ── Rectangles ────────────────────────────────────────────────────────────────────────────────
+
+fn Session.rect(mut s: Session, d: [u8], from: u64, mut fb: [u8]) -> u64 fails { Fault } {
+    let at: u64 = from
+    if !s.in_rect {
+        if d.len() - at < 12 { return s.wait(12) }
+        s.r = Rect { x: be16(d, at), y: be16(d, at + 2), w: be16(d, at + 4), h: be16(d, at + 6) }
+        s.enc = std.bytes.load_i32_be(d, at + 8)
+        s.in_rect = true
+        s.part = 0
+        s.parts = 0
+        if s.enc >= 0 && (s.r.x + s.r.w > s.width || s.r.y + s.r.h > s.height) { fail Fault.Corrupt }
+        at += 12
+    }
+    if s.must_wait(d, at) {
+        s.batch.blocked = true
+        return if at > from { at } else { SHORT }
+    }
+    let end: u64 = if s.enc >= 0 { s.paint(d, at, mut fb)? } else { s.pseudo(d, at)? }
+    // The header is read; only what follows it is still missing.
+    if end == SHORT { return if at > from { at } else { SHORT } }
+    if end == WRONG { fail Fault.Corrupt }
+    if s.enc >= 0 {
+        // Raw rows and tiles are painted as they come.
+        if s.part < s.parts { return end }
+        // A picture that is decoded elsewhere is reported when it comes back.
+        if s.batch.sent { s.painted = true } else { s.touch(s.r) }
+        s.batch.sent = false
+    }
+    s.in_rect = false
+    if s.rects > 0 {
+        s.rects -= 1
+        if s.rects == 0 { s.finish() }
+    }
+    end
+}
+
+/// Whether the collected rectangles must be decoded before this rectangle.
+fn Session.must_wait(s: Session, d: [u8], at: u64) -> bool {
+    let p: view Batch = s.batch
+    if p.jobs.len() == 0 { return false }
+    // Of the pseudo-encodings, two change the framebuffer's size.
+    if s.enc < 0 { return s.enc == PSEUDO_SIZE || s.enc == PSEUDO_LAYOUT }
+    if p.full() || p.touches(s.r) { return true }
+    // CopyRect also reads.
+    s.enc == 1 && d.len() - at >= 4 && p.touches(Rect { x: be16(d, at), y: be16(d, at + 2), w: s.r.w, h: s.r.h })
+}
+
+fn Session.paint(mut s: Session, d: [u8], at: u64, mut fb: [u8]) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    let r: Rect = s.r
+    let stride: u64 = s.width * 4
+    match s.enc {
+        0 => {
+            s.parts = r.h
+            if r.w == 0 || r.h == 0 { s.parts = 0; return at }
+            let rows: u64 = std.num.min(r.h - s.part, have / (r.w * 4))
+            if rows == 0 { return s.wait(r.w * 4) }
+            for y in 0..rows { row_from_rgbx(mut fb, (r.y + s.part + y) * stride + r.x * 4, d, at + y * r.w * 4, r.w) }
+            s.part += rows
+            at + rows * r.w * 4
+        }
+        1 => {
+            if have < 4 { return s.wait(4) }
+            let sx: u64 = be16(d, at)
+            let sy: u64 = be16(d, at + 2)
+            if sx + r.w > s.width || sy + r.h > s.height { fail Fault.Corrupt }
+            copy_rect(mut fb, stride, r, sx, sy)
+            at + 4
+        }
+        2 | 4 => s.rre(d, at, mut fb, s.enc == 2)?
+        5 | 8 => s.tiles(d, at, mut fb)?
+        6 => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if have < 4 + n { return s.wait(4 + n) }
+            let size: u64 = r.w * r.h * 4
+            let start: u64 = s.zlib.feed(d[at + 4..at + 4 + n], size)?
+            if s.zlib.at - start != size { fail Fault.Corrupt }
+            for y in 0..r.h { row_from_rgbx(mut fb, (r.y + y) * stride + r.x * 4, s.zlib.out, start + y * r.w * 4, r.w) }
+            at + 4 + n
+        }
+        7 => s.tight_rect(d, at, mut fb)?
+        15 => {
+            let cols: u64 = (r.w + 15) / 16
+            s.parts = cols * ((r.h + 15) / 16)
+            if s.part == 0 { s.palette.n = 0 }
+            let p: u64 = at
+            while s.part < s.parts {
+                let next: u64 = zrle_tile(d, p, mut fb, stride, tile_of(r, 16, cols, s.part), true, mut s.palette)
+                if next == WRONG { fail Fault.Corrupt }
+                if next == SHORT { return if p > at { p } else { s.wait(have + 1) } }
+                p = next
+                s.part += 1
+            }
+            p
+        }
+        16 => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if have < 4 + n { return s.wait(4 + n) }
+            if s.unfit(r) { return SHORT }
+            if s.batch.collect && r.w * r.h <= MAX_AREA {
+                s.batch.add(Job { what: .Zrle, from: at + 4, to: at + 4 + n, r, stream: ZRLE_STREAM })
+            } else { s.zrle_data(d[at + 4..at + 4 + n], mut fb, r)? }
+            at + 4 + n
+        }
+        _ => { fail Fault.Unsupported }
+    }
+}
+
+/// No tile is larger than its pixels as single runs, plus a palette.
+fn zrle_limit(r: Rect) -> u64 { r.w * r.h * 4 + (r.w + 63) / 64 * ((r.h + 63) / 64) * 400 }
+
+fn Session.zrle_data(mut s: Session, d: [u8], mut fb: [u8], r: Rect) fails { Fault } {
+    let n: u64 = d.len()
+    let stride: u64 = s.width * 4
+    let cols: u64 = (r.w + 63) / 64
+    let count: u64 = cols * ((r.h + 63) / 64)
+    let most: u64 = zrle_limit(r)
+    let i: u64 = 0
+    let p: u64 = s.zrle.at
+    let off: u64 = 0
+    // In pieces, so that tiles are read while their bytes are still in the cache.
+    while off < n {
+        let end: u64 = std.num.min(off + ZRLE_PIECE, n)
+        let tail: u64 = s.zrle.at - p
+        // `feed` keeps this much, and no tile that makes sense is larger.
+        if tail > WINDOW { fail Fault.Corrupt }
+        p = s.zrle.feed(d[off..end], most)? - tail
+        off = end
+        let src: [u8] = s.zrle.out.view_of()[0..s.zrle.at]
+        while i < count {
+            let next: u64 = zrle_tile(src, p, mut fb, stride, tile_of(r, 64, cols, i), false, mut s.palette)
+            if next == WRONG { fail Fault.Corrupt }
+            if next == SHORT { break }
+            p = next
+            i += 1
+        }
+        if i == count { p = s.zrle.at }
+    }
+    if i < count { fail Fault.Corrupt }
+}
+
+/// The `i`-th tile of a rectangle, cut off at its right and lower edge.
+fn tile_of(r: Rect, size: u64, cols: u64, i: u64) -> Rect {
+    let x: u64 = i % cols * size
+    let y: u64 = i / cols * size
+    Rect { x: r.x + x, y: r.y + y, w: std.num.min(size, r.w - x), h: std.num.min(size, r.h - y) }
+}
+
+fn Session.rre(mut s: Session, d: [u8], from: u64, mut fb: [u8], wide: bool) -> u64 fails { Fault } {
+    let at: u64 = from
+    let stride: u64 = s.width * 4
+    let r: Rect = s.r
+    if s.parts == 0 {
+        if d.len() - at < 8 { return s.wait(8) }
+        // One more than the count, so that a rectangle with none has a part as well.
+        s.parts = be32(d, at) + 1
+        s.part = 1
+        fill_rect(mut fb, stride, r, std.bytes.load_u32_le(d, at + 4) | OPAQUE)
+        return at + 8
+    }
+    let size: u64 = if wide { 12 } else { 8 }
+    let n: u64 = std.num.min(s.parts - s.part, (d.len() - at) / size)
+    if n == 0 && s.part < s.parts { return s.wait(size) }
+    for _ in 0..n {
+        let px: u32 = std.bytes.load_u32_le(d, at) | OPAQUE
+        let q: Rect = if wide { Rect { x: be16(d, at + 4), y: be16(d, at + 6), w: be16(d, at + 8), h: be16(d, at + 10) } }
+            else { Rect { x: d[at + 4].to_u64(), y: d[at + 5].to_u64(), w: d[at + 6].to_u64(), h: d[at + 7].to_u64() } }
+        if q.x + q.w > r.w || q.y + q.h > r.h { fail Fault.Corrupt }
+        fill_rect(mut fb, stride, Rect { x: r.x + q.x, y: r.y + q.y, ..q }, px)
+        at += size
+    }
+    s.part += n
+    at
+}
+
+/// Hextile, and zlibhex, which may compress a tile.
+fn Session.tiles(mut s: Session, d: [u8], from: u64, mut fb: [u8]) -> u64 fails { Fault } {
+    let at: u64 = from
+    let stride: u64 = s.width * 4
+    let r: Rect = s.r
+    let cols: u64 = (r.w + 15) / 16
+    s.parts = cols * ((r.h + 15) / 16)
+    while s.part < s.parts {
+        if at >= d.len() { return if at > from { at } else { s.wait(1) } }
+        let sub: u8 = d[at]
+        let t: Rect = tile_of(r, 16, cols, s.part)
+        let end: u64 = SHORT
+        if s.enc == ENC_ZLIBHEX && (sub & 96) != 0 {
+            if d.len() - at < 3 { return if at > from { at } else { s.wait(3) } }
+            let n: u64 = be16(d, at + 1)
+            if d.len() - at < 3 + n { return if at > from { at } else { s.wait(3 + n) } }
+            let body: [u8] = d[at + 3..at + 3 + n]
+            let raw: bool = (sub & 32) != 0
+            if raw {
+                let start: u64 = s.hex_raw.feed(body, 2048)?
+                end = hextile(s.hex_raw.out.view_of()[0..s.hex_raw.at], start, HT_RAW, mut fb, stride, t, mut s.colours)
+            } else {
+                let start: u64 = s.hex.feed(body, 2048)?
+                end = hextile(s.hex.out.view_of()[0..s.hex.at], start, sub & 31, mut fb, stride, t, mut s.colours)
+            }
+            if end == SHORT { fail Fault.Corrupt }
+            end = if end == WRONG { WRONG } else { at + 3 + n }
+        } else {
+            end = hextile(d, at + 1, sub, mut fb, stride, t, mut s.colours)
+        }
+        if end == WRONG { fail Fault.Corrupt }
+        if end == SHORT { return if at > from { at } else { s.wait(d.len() - at + 1) } }
+        at = end
+        s.part += 1
+    }
+    at
+}
+
+/// Reads a length of one to three bytes. `.None` when it is cut off.
+fn compact(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let v: u64 = 0
+    for i in 0u64..3u64 {
+        if at + i >= d.len() { return .None }
+        let b: u64 = d[at + i].to_u64()
+        if i == 2 { return .Some((v | (b << 14), at + 3)) }
+        v = v | ((b & 127) << (7 * i))
+        if b < 128 { return .Some((v, at + i + 1)) }
+    }
+    .None
+}
+
+fn Session.tight_rect(mut s: Session, d: [u8], from: u64, mut fb: [u8]) -> u64 fails { Fault } {
+    let have: u64 = d.len() - from
+    if have < 1 { return s.wait(1) }
+    let r: Rect = s.r
+    let stride: u64 = s.width * 4
+    let ctl: u64 = d[from].to_u64()
+    let kind: u64 = ctl >> 4
+    let at: u64 = from + 1
+    if kind == 8 {
+        if have < 4 { return s.wait(4) }
+        s.reset_tight(ctl)
+        fill_rect(mut fb, stride, r, rgb(d, at))
+        return from + 4
+    }
+    if kind == 9 {
+        let .Some(head) = compact(d, at) else { return s.wait(have + 1) }
+        let (n, body) = head
+        if d.len() - body < n { return s.wait(body - from + n) }
+        if s.unfit(r) { return SHORT }
+        s.reset_tight(ctl)
+        if s.outside {
+            let at: u64 = s.batch.data.len()
+            s.batch.data.push_bytes(d[body..body + n])
+            s.batch.add(Job { what: .Jpeg, from: at, to: at + n, r })
+            s.batch.sent = true
+        } else if s.batch.collect && r.w * r.h <= MAX_AREA { s.batch.add(Job { what: .Jpeg, from: body, to: body + n, r }) } else {
+            s.jpeg.decode(d[body..body + n], mut fb, stride, r)?
+        }
+        return body + n
+    }
+    let plain: bool = kind == 10 || kind == 14
+    if kind > 7 && !plain { fail Fault.Unsupported }
+    let filter: u8 = 0
+    if (ctl & 64) != 0 {
+        if have < 2 { return s.wait(2) }
+        filter = d[at]
+        at += 1
+    }
+    let size: u64 = r.w * r.h * 3
+    let pal: [u32; 256] = [OPAQUE; 256]
+    let colours: u64 = 0
+    if filter == 1 {
+        if at >= d.len() { return s.wait(3) }
+        colours = d[at].to_u64() + 1
+        at += 1
+        if d.len() - at < colours * 3 { return s.wait(at - from + colours * 3) }
+        for i in 0..colours { pal[i] = rgb(d, at + i * 3) }
+        at += colours * 3
+        size = if colours == 2 { (r.w + 7) / 8 * r.h } else { r.w * r.h }
+    } else if filter > 2 { fail Fault.Unsupported }
+    if plain || size < 12 {
+        if d.len() - at < size { return s.wait(at - from + size) }
+        s.reset_tight(ctl)
+        tight_filter(d[at..at + size], mut fb, stride, r, filter, pal, colours)
+        return at + size
+    }
+    let .Some(head) = compact(d, at) else { return s.wait(have + 1) }
+    let (n, body) = head
+    if d.len() - body < n { return s.wait(body - from + n) }
+    // The gradient filter needs the rows above: that is left to one thread.
+    if filter == 2 && s.batch.collect && s.batch.jobs.len() > 0 {
+        s.batch.blocked = true
+        return SHORT
+    }
+    if s.unfit(r) { return SHORT }
+    s.reset_tight(ctl)
+    let k: u64 = (ctl >> 4) & 3
+    if s.batch.collect && filter != 2 && r.w * r.h <= MAX_AREA {
+        let palette: u64 = s.batch.palettes.len()
+        if filter == 1 { for c in pal { s.batch.palettes.push(c) } }
+        s.batch.add(Job { what: .Tight, from: body, to: body + n, r, stream: k, filter, palette, colours, size })
+    } else { s.tight_data(k, d[body..body + n], size, mut fb, r, filter, pal, colours)? }
+    body + n
+}
+
+/// Whether a rectangle is too large to collect but must wait for those that were.
+fn Session.unfit(mut s: Session, r: Rect) -> bool {
+    if !s.batch.collect || r.w * r.h <= MAX_AREA || s.batch.jobs.len() == 0 { return false }
+    s.batch.blocked = true
+    true
+}
+
+fn Session.tight_data(mut s: Session, k: u64, data: [u8], size: u64, mut fb: [u8], r: Rect, filter: u8, pal: [u32; 256], colours: u64) fails { Fault } {
+    let start: u64 = s.tight[k].feed(data, size)?
+    if s.tight[k].at - start != size { fail Fault.Corrupt }
+    tight_filter(s.tight[k].out.view_of()[start..start + size], mut fb, s.width * 4, r, filter, pal, colours)
+}
+
+fn Session.reset_tight(mut s: Session, ctl: u64) {
+    for i in 0u64..4u64 {
+        if ((ctl >> i) & 1) == 0 { continue }
+        // Jobs that wait still need the stream as it was.
+        if s.batch.collect && s.batch.uses(i) { s.batch.fresh[i] = true } else { s.tight[i].reset() }
+    }
+}
+
+fn tight_filter(d: [u8], mut fb: [u8], stride: u64, r: Rect, filter: u8, pal: [u32; 256], colours: u64) {
+    match filter {
+        0 => tight_copy(d, mut fb, stride, r)
+        1 => { let _ = tight_palette(d, mut fb, stride, r, pal, colours) }
+        _ => tight_gradient(d, mut fb, stride, r)
+    }
+}
+
+fn Session.pseudo(mut s: Session, d: [u8], at: u64) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    let r: Rect = s.r
+    let mask_row: u64 = (r.w + 7) / 8
+    let area: u64 = r.w * r.h
+    match s.enc {
+        -224 => {
+            // The last rectangle, whatever the count said.
+            s.rects = 1
+            at
+        }
+        -223 => {
+            s.set_size(r.w, r.h)?
+            at
+        }
+        -308 => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = d[at].to_u64()
+            if have < 4 + n * 16 { return s.wait(4 + n * 16) }
+            if n > 0 {
+                s.screen_id = be32(d, at + 4).to_u32()
+                s.screen_flags = be32(d, at + 16).to_u32()
+            }
+            s.gain(CAN_RESIZE)
+            // `x` 1 with `y` not 0 is a refusal, whose size means nothing.
+            if r.x != 1 || r.y == 0 { s.set_size(r.w, r.h)? }
+            at + 4 + n * 16
+        }
+        -307 => {
+            if have < 4 { return s.wait(4) }
+            let n: u64 = be32(d, at)
+            if n > MAX_TEXT { fail Fault.TooBig }
+            if have < 4 + n { return s.wait(4 + n) }
+            s.name = d[at + 4..at + 4 + n].to_vec()
+            s.tell(Event { kind: .Name, text: s.name.clone() })
+            at + 4 + n
+        }
+        -258 => {
+            s.gain(CAN_KEYCODES)
+            at
+        }
+        -316 => {
+            s.gain(CAN_MORE_BUTTONS)
+            at
+        }
+        -239 => {
+            let size: u64 = area * 4 + mask_row * r.h
+            if have < size { return s.wait(size) }
+            let px: Vec<u8> = Vec.zeroed_u8(area * 4)
+            for y in 0..r.h { for x in 0..r.w {
+                if ((d[at + area * 4 + y * mask_row + x / 8] >> (7 - x % 8).to_u8()) & 1) == 1 {
+                    px.put_u32_le((y * r.w + x) * 4, std.bytes.load_u32_le(d, at + (y * r.w + x) * 4) | OPAQUE)
+                }
+            } }
+            s.tell_cursor(r, move px)
+            at + size
+        }
+        -240 => {
+            if area == 0 {
+                s.tell_cursor(r, [])
+                return at
+            }
+            let size: u64 = 6 + mask_row * r.h * 2
+            if have < size { return s.wait(size) }
+            let px: Vec<u8> = Vec.zeroed_u8(area * 4)
+            for y in 0..r.h { for x in 0..r.w {
+                let k: u64 = at + 6 + y * mask_row + x / 8
+                let bit: u8 = (7 - x % 8).to_u8()
+                if ((d[k + mask_row * r.h] >> bit) & 1) == 1 {
+                    px.put_u32_le((y * r.w + x) * 4, rgb(d, if ((d[k] >> bit) & 1) == 1 { at } else { at + 3 }))
+                }
+            } }
+            s.tell_cursor(r, move px)
+            at + size
+        }
+        -314 => {
+            if have < 4 { return s.wait(4) }
+            if be32(d, at) != 0 { fail Fault.Unsupported }
+            let size: u64 = 4 + area * 4
+            if have < size { return s.wait(size) }
+            // Undo the multiplication by alpha.
+            let px: Vec<u8> = d[at + 4..at + size].to_vec()
+            for i in 0..area {
+                let a: u32 = px[i * 4 + 3].to_u32()
+                if a > 0 && a < 255 {
+                    for c in 0u64..3u64 { px[i * 4 + c] = std.num.min(px[i * 4 + c].to_u32() * 255 / a, 255).to_u8() }
+                }
+            }
+            s.tell_cursor(r, move px)
+            at + size
+        }
+        _ => { fail Fault.Unsupported }
+    }
+}
+
+fn Session.tell_cursor(mut s: Session, r: Rect, move px: Vec<u8>) {
+    s.tell(Event { kind: .Cursor, a: r.w.to_u32(), b: r.h.to_u32(), c: r.x.to_u32(), d: r.y.to_u32(), text: move px })
+}
+
+fn Session.set_size(mut s: Session, w: u64, h: u64) fails { Fault } {
+    if w * h > MAX_PIXELS { fail Fault.TooBig }
+    if w == s.width && h == s.height { return }
+    s.width = w
+    s.height = h
+    s.damage.clear()
+    s.tell(Event { kind: .Resize, a: w.to_u32(), b: h.to_u32() })
+    s.request(false)
+    if s.streaming { s.start_stream() }
+}

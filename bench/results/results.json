@@ -1,0 +1,1403 @@
+{
+ "native": {
+  "desktop-raw": {
+   "blood-vnc": {
+    "wall": 6.4,
+    "min": 5.6,
+    "max": 8.81,
+    "cpu": 5.95,
+    "runs": 7,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 6.52,
+    "min": 5.96,
+    "max": 9.64,
+    "cpu": 5.43,
+    "runs": 7,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 15.82,
+    "min": 11.32,
+    "max": 20.56,
+    "cpu": 29.72,
+    "runs": 7,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 5.35
+  },
+  "desktop-hextile": {
+   "blood-vnc": {
+    "wall": 22.68,
+    "min": 20.72,
+    "max": 25.5,
+    "cpu": 21.8,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 27.44,
+    "min": 24.39,
+    "max": 30.62,
+    "cpu": 26.38,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 37.85,
+    "min": 31.48,
+    "max": 42.59,
+    "cpu": 90.28,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 5.85
+  },
+  "desktop-zrle": {
+   "blood-vnc": {
+    "wall": 34.42,
+    "min": 32.26,
+    "max": 37.06,
+    "cpu": 33.8,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 35.45,
+    "min": 31.12,
+    "max": 43.38,
+    "cpu": 34.64,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 77.93,
+    "min": 68.85,
+    "max": 86.55,
+    "cpu": 163.84,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 5.75
+  },
+  "desktop-tight": {
+   "blood-vnc": {
+    "wall": 38.78,
+    "min": 34.18,
+    "max": 44.22,
+    "cpu": 36.86,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 48.0,
+    "min": 44.42,
+    "max": 60.59,
+    "cpu": 46.04,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 66.76,
+    "min": 56.02,
+    "max": 89.89,
+    "cpu": 155.32,
+    "runs": 7,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 3.4
+  },
+  "desktop-tightjpeg": {
+   "blood-vnc": {
+    "wall": 46.57,
+    "min": 41.16,
+    "max": 54.53,
+    "cpu": 174.27,
+    "runs": 7,
+    "hashes": [
+     "49698f39edc87ed0"
+    ],
+    "version": "0.1.0",
+    "exact": false
+   },
+   "LibVNCClient": {
+    "wall": 104.31,
+    "min": 97.33,
+    "max": 108.69,
+    "cpu": 101.12,
+    "runs": 7,
+    "hashes": [
+     "3f42e03dfd2c1a9a"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 56.63,
+    "min": 48.36,
+    "max": 64.78,
+    "cpu": 173.1,
+    "runs": 7,
+    "hashes": [
+     "3f42e03dfd2c1a9a"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 4.85
+  },
+  "scroll-raw": {
+   "blood-vnc": {
+    "wall": 16.97,
+    "min": 15.61,
+    "max": 20.71,
+    "cpu": 12.89,
+    "runs": 7,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 17.54,
+    "min": 15.71,
+    "max": 18.35,
+    "cpu": 11.09,
+    "runs": 7,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 23.52,
+    "min": 21.28,
+    "max": 34.92,
+    "cpu": 39.06,
+    "runs": 7,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 5.35
+  },
+  "scroll-hextile": {
+   "blood-vnc": {
+    "wall": 43.69,
+    "min": 42.18,
+    "max": 72.04,
+    "cpu": 42.15,
+    "runs": 7,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 66.69,
+    "min": 62.24,
+    "max": 69.74,
+    "cpu": 57.55,
+    "runs": 7,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 71.6,
+    "min": 60.07,
+    "max": 114.63,
+    "cpu": 139.65,
+    "runs": 7,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 4.55
+  },
+  "scroll-zrle": {
+   "blood-vnc": {
+    "wall": 260.77,
+    "min": 224.14,
+    "max": 297.9,
+    "cpu": 1014.74,
+    "runs": 7,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 518.55,
+    "min": 499.55,
+    "max": 530.92,
+    "cpu": 509.35,
+    "runs": 7,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 729.05,
+    "min": 724.37,
+    "max": 756.48,
+    "cpu": 943.22,
+    "runs": 7,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 4.5
+  },
+  "scroll-tight": {
+   "blood-vnc": {
+    "wall": 217.92,
+    "min": 198.95,
+    "max": 229.13,
+    "cpu": 817.04,
+    "runs": 7,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 548.37,
+    "min": 542.68,
+    "max": 594.02,
+    "cpu": 541.31,
+    "runs": 7,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 533.5,
+    "min": 526.36,
+    "max": 677.81,
+    "cpu": 720.05,
+    "runs": 7,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 1.2
+  },
+  "scroll-tightjpeg": {
+   "blood-vnc": {
+    "wall": 214.87,
+    "min": 202.32,
+    "max": 227.41,
+    "cpu": 1197.64,
+    "runs": 7,
+    "hashes": [
+     "6dd00b82ed547b5a"
+    ],
+    "version": "0.1.0",
+    "exact": false
+   },
+   "LibVNCClient": {
+    "wall": 756.87,
+    "min": 745.37,
+    "max": 788.85,
+    "cpu": 750.8,
+    "runs": 7,
+    "hashes": [
+     "d8caea2bd1fb9129"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 296.08,
+    "min": 264.61,
+    "max": 316.08,
+    "cpu": 1048.04,
+    "runs": 7,
+    "hashes": [
+     "d8caea2bd1fb9129"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 4.45
+  },
+  "video-raw": {
+   "blood-vnc": {
+    "wall": 14.16,
+    "min": 13.16,
+    "max": 16.01,
+    "cpu": 10.91,
+    "runs": 7,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 14.58,
+    "min": 11.92,
+    "max": 18.9,
+    "cpu": 8.04,
+    "runs": 7,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 16.39,
+    "min": 14.71,
+    "max": 17.76,
+    "cpu": 21.6,
+    "runs": 7,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 3.25
+  },
+  "video-hextile": {
+   "blood-vnc": {
+    "wall": 18.13,
+    "min": 14.96,
+    "max": 20.93,
+    "cpu": 17.24,
+    "runs": 7,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 35.1,
+    "min": 27.15,
+    "max": 38.44,
+    "cpu": 23.9,
+    "runs": 7,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 47.89,
+    "min": 42.35,
+    "max": 53.29,
+    "cpu": 59.31,
+    "runs": 7,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 4.55
+  },
+  "video-zrle": {
+   "blood-vnc": {
+    "wall": 198.84,
+    "min": 174.36,
+    "max": 204.48,
+    "cpu": 943.18,
+    "runs": 7,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 542.13,
+    "min": 523.1,
+    "max": 559.63,
+    "cpu": 534.15,
+    "runs": 7,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 753.06,
+    "min": 684.35,
+    "max": 839.41,
+    "cpu": 796.66,
+    "runs": 7,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 3.75
+  },
+  "video-tight": {
+   "blood-vnc": {
+    "wall": 178.67,
+    "min": 150.1,
+    "max": 192.33,
+    "cpu": 789.99,
+    "runs": 7,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "0.1.0",
+    "exact": true
+   },
+   "LibVNCClient": {
+    "wall": 640.51,
+    "min": 600.52,
+    "max": 679.42,
+    "cpu": 630.64,
+    "runs": 7,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 594.22,
+    "min": 535.36,
+    "max": 628.9,
+    "cpu": 631.92,
+    "runs": 7,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 5.4
+  },
+  "video-tightjpeg": {
+   "blood-vnc": {
+    "wall": 112.67,
+    "min": 100.8,
+    "max": 120.17,
+    "cpu": 699.44,
+    "runs": 7,
+    "hashes": [
+     "2a753cd968cd267c"
+    ],
+    "version": "0.1.0",
+    "exact": false
+   },
+   "LibVNCClient": {
+    "wall": 369.74,
+    "min": 352.28,
+    "max": 413.23,
+    "cpu": 363.43,
+    "runs": 7,
+    "hashes": [
+     "963fe2af2f83115f"
+    ],
+    "version": "0.9.15",
+    "exact": true
+   },
+   "TigerVNC": {
+    "wall": 110.32,
+    "min": 104.63,
+    "max": 145.29,
+    "cpu": 398.74,
+    "runs": 7,
+    "hashes": [
+     "963fe2af2f83115f"
+    ],
+    "version": "1.16.2",
+    "exact": true
+   },
+   "load": 1.3
+  }
+ },
+ "browser": {
+  "desktop-raw": {
+   "blood-vnc": {
+    "wall": 105.62,
+    "min": 102.06,
+    "max": 117.07,
+    "cpu": 320.0,
+    "runs": 6,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 473.11,
+    "min": 461.42,
+    "max": 477.47,
+    "cpu": 925.0,
+    "runs": 6,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.4
+  },
+  "desktop-hextile": {
+   "blood-vnc": {
+    "wall": 97.78,
+    "min": 85.94,
+    "max": 102.59,
+    "cpu": 265.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 931.12,
+    "min": 889.97,
+    "max": 984.63,
+    "cpu": 1620.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.5
+  },
+  "desktop-zrle": {
+   "blood-vnc": {
+    "wall": 73.9,
+    "min": 68.71,
+    "max": 77.56,
+    "cpu": 185.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 303.42,
+    "min": 283.76,
+    "max": 327.88,
+    "cpu": 790.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.6
+  },
+  "desktop-tight": {
+   "blood-vnc": {
+    "wall": 75.53,
+    "min": 71.12,
+    "max": 79,
+    "cpu": 195.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 207.1,
+    "min": 199.66,
+    "max": 216.83,
+    "cpu": 515.0,
+    "runs": 6,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.55
+  },
+  "desktop-tightjpeg": {
+   "blood-vnc": {
+    "wall": 194.13,
+    "min": 183.36,
+    "max": 222.08,
+    "cpu": 590.0,
+    "runs": 6,
+    "hashes": [
+     "49698f39edc87ed0"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 583.96,
+    "min": 570.12,
+    "max": 658.73,
+    "cpu": 1450.0,
+    "runs": 6,
+    "hashes": [
+     "0b99b702432673de"
+    ],
+    "version": "1.7.0",
+    "exact": false
+   },
+   "load": 3.1
+  },
+  "scroll-raw": {
+   "blood-vnc": {
+    "wall": 369.35,
+    "min": 337.87,
+    "max": 388.44,
+    "cpu": 1010.0,
+    "runs": 6,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 779.1,
+    "min": 693.11,
+    "max": 880.87,
+    "cpu": 2045.0,
+    "runs": 6,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.75
+  },
+  "scroll-hextile": {
+   "blood-vnc": {
+    "wall": 437.22,
+    "min": 402.35,
+    "max": 487.81,
+    "cpu": 1135.0,
+    "runs": 6,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2645.58,
+    "min": 2557.05,
+    "max": 2987.71,
+    "cpu": 5305.0,
+    "runs": 6,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 3.25
+  },
+  "scroll-zrle": {
+   "blood-vnc": {
+    "wall": 1051.52,
+    "min": 1040.2,
+    "max": 1087.35,
+    "cpu": 1895.0,
+    "runs": 6,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2753.68,
+    "min": 2699.55,
+    "max": 2810.75,
+    "cpu": 5140.0,
+    "runs": 6,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.25
+  },
+  "scroll-tight": {
+   "blood-vnc": {
+    "wall": 971.83,
+    "min": 937.88,
+    "max": 1077.8,
+    "cpu": 1815.0,
+    "runs": 6,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2471.31,
+    "min": 2405.5,
+    "max": 2532.61,
+    "cpu": 3930.0,
+    "runs": 6,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.85
+  },
+  "scroll-tightjpeg": {
+   "blood-vnc": {
+    "wall": 718.75,
+    "min": 684.3,
+    "max": 818.93,
+    "cpu": 3600.0,
+    "runs": 6,
+    "hashes": [
+     "6dd00b82ed547b5a"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 2788.24,
+    "min": 2698.52,
+    "max": 2941.92,
+    "cpu": 6145.0,
+    "runs": 6,
+    "hashes": [
+     "9ae26506dffbd929"
+    ],
+    "version": "1.7.0",
+    "exact": false
+   },
+   "load": 5.5
+  },
+  "video-raw": {
+   "blood-vnc": {
+    "wall": 281.9,
+    "min": 273.8,
+    "max": 296.87,
+    "cpu": 805.0,
+    "runs": 6,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 331.58,
+    "min": 318.62,
+    "max": 359.05,
+    "cpu": 1100.0,
+    "runs": 6,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.65
+  },
+  "video-hextile": {
+   "blood-vnc": {
+    "wall": 355.52,
+    "min": 342.19,
+    "max": 378.78,
+    "cpu": 940.0,
+    "runs": 6,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 1493.29,
+    "min": 1375.35,
+    "max": 1681.09,
+    "cpu": 3275.0,
+    "runs": 6,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.85
+  },
+  "video-zrle": {
+   "blood-vnc": {
+    "wall": 1079.81,
+    "min": 1022.89,
+    "max": 1134.31,
+    "cpu": 1910.0,
+    "runs": 6,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2280.2,
+    "min": 2256.5,
+    "max": 2296.54,
+    "cpu": 3585.0,
+    "runs": 6,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.2
+  },
+  "video-tight": {
+   "blood-vnc": {
+    "wall": 1006.32,
+    "min": 992.85,
+    "max": 1033.59,
+    "cpu": 1740.0,
+    "runs": 6,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2092.5,
+    "min": 2079.24,
+    "max": 2112.9,
+    "cpu": 3045.0,
+    "runs": 6,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.15
+  },
+  "video-tightjpeg": {
+   "blood-vnc": {
+    "wall": 373.4,
+    "min": 350.18,
+    "max": 422.29,
+    "cpu": 1970.0,
+    "runs": 6,
+    "hashes": [
+     "2a753cd968cd267c"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 1084.06,
+    "min": 1055.65,
+    "max": 1164.44,
+    "cpu": 2270.0,
+    "runs": 6,
+    "hashes": [
+     "fd5edf36e23a4d1c"
+    ],
+    "version": "1.7.0",
+    "exact": false
+   },
+   "load": 4.9
+  }
+ },
+ "software": {
+  "desktop-raw": {
+   "blood-vnc": {
+    "wall": 109.6,
+    "min": 103.71,
+    "max": 121.12,
+    "cpu": 325.0,
+    "runs": 4,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 464.08,
+    "min": 446.07,
+    "max": 494.41,
+    "cpu": 740.0,
+    "runs": 4,
+    "hashes": [
+     "e00317ada2d25146"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.3
+  },
+  "desktop-hextile": {
+   "blood-vnc": {
+    "wall": 96.04,
+    "min": 90.71,
+    "max": 100.57,
+    "cpu": 250.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 1391.74,
+    "min": 1223.29,
+    "max": 1460.05,
+    "cpu": 1720.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.05
+  },
+  "desktop-zrle": {
+   "blood-vnc": {
+    "wall": 84.77,
+    "min": 82.23,
+    "max": 86.54,
+    "cpu": 190.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 1325.84,
+    "min": 1226.18,
+    "max": 1402.81,
+    "cpu": 1600.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.0
+  },
+  "desktop-tight": {
+   "blood-vnc": {
+    "wall": 68.25,
+    "min": 66.42,
+    "max": 76.83,
+    "cpu": 165.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 1068.56,
+    "min": 1062.24,
+    "max": 1075.24,
+    "cpu": 1315.0,
+    "runs": 4,
+    "hashes": [
+     "b8e781df8fe7106c"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 3.15
+  },
+  "desktop-tightjpeg": {
+   "blood-vnc": {
+    "wall": 222.73,
+    "min": 205.12,
+    "max": 237.04,
+    "cpu": 640.0,
+    "runs": 4,
+    "hashes": [
+     "49698f39edc87ed0"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 1908.4,
+    "min": 1879.76,
+    "max": 1959.82,
+    "cpu": 2825.0,
+    "runs": 4,
+    "hashes": [
+     "3f42e03dfd2c1a9a"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.6
+  },
+  "scroll-raw": {
+   "blood-vnc": {
+    "wall": 333.29,
+    "min": 331.02,
+    "max": 344.31,
+    "cpu": 865.0,
+    "runs": 4,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 475.6,
+    "min": 463.13,
+    "max": 482.94,
+    "cpu": 1030.0,
+    "runs": 4,
+    "hashes": [
+     "0c8d78340989d14f"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 1.6
+  },
+  "scroll-hextile": {
+   "blood-vnc": {
+    "wall": 482.16,
+    "min": 464.07,
+    "max": 533.32,
+    "cpu": 1155.0,
+    "runs": 4,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 1317.0,
+    "min": 1262.86,
+    "max": 1538.96,
+    "cpu": 2160.0,
+    "runs": 4,
+    "hashes": [
+     "89971e8cd1fa5885"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 5.35
+  },
+  "scroll-zrle": {
+   "blood-vnc": {
+    "wall": 1040.83,
+    "min": 1033.49,
+    "max": 1109.3,
+    "cpu": 1720.0,
+    "runs": 4,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 3251.2,
+    "min": 3219.39,
+    "max": 3264.59,
+    "cpu": 4290.0,
+    "runs": 4,
+    "hashes": [
+     "baec0256615dbc71"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 3.4
+  },
+  "scroll-tight": {
+   "blood-vnc": {
+    "wall": 991.01,
+    "min": 977.9,
+    "max": 1008.12,
+    "cpu": 1740.0,
+    "runs": 4,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2979.51,
+    "min": 2949.39,
+    "max": 3049.1,
+    "cpu": 4130.0,
+    "runs": 4,
+    "hashes": [
+     "72d86c0774776fca"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.8
+  },
+  "scroll-tightjpeg": {
+   "blood-vnc": {
+    "wall": 681.88,
+    "min": 664.62,
+    "max": 712.68,
+    "cpu": 3280.0,
+    "runs": 4,
+    "hashes": [
+     "6dd00b82ed547b5a"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 3576.85,
+    "min": 3469.66,
+    "max": 3605.32,
+    "cpu": 6155.0,
+    "runs": 4,
+    "hashes": [
+     "d8caea2bd1fb9129"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.75
+  },
+  "video-raw": {
+   "blood-vnc": {
+    "wall": 302.07,
+    "min": 295.94,
+    "max": 306.03,
+    "cpu": 805.0,
+    "runs": 4,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 393.58,
+    "min": 380.75,
+    "max": 402.5,
+    "cpu": 910.0,
+    "runs": 4,
+    "hashes": [
+     "25dda5fc069ad1bc"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.4
+  },
+  "video-hextile": {
+   "blood-vnc": {
+    "wall": 373.0,
+    "min": 365.77,
+    "max": 380.37,
+    "cpu": 1015.0,
+    "runs": 4,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 669.38,
+    "min": 627.89,
+    "max": 676.8,
+    "cpu": 1355.0,
+    "runs": 4,
+    "hashes": [
+     "feada1ebfdad1ca7"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.55
+  },
+  "video-zrle": {
+   "blood-vnc": {
+    "wall": 1117.32,
+    "min": 1077.38,
+    "max": 1264.26,
+    "cpu": 1830.0,
+    "runs": 4,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2552.04,
+    "min": 2460.42,
+    "max": 2566.77,
+    "cpu": 3440.0,
+    "runs": 4,
+    "hashes": [
+     "d3d6ad8b552893be"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.7
+  },
+  "video-tight": {
+   "blood-vnc": {
+    "wall": 1090.05,
+    "min": 1048.55,
+    "max": 1206.95,
+    "cpu": 1770.0,
+    "runs": 4,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "dev",
+    "exact": true
+   },
+   "noVNC": {
+    "wall": 2283.69,
+    "min": 2222.25,
+    "max": 2347.29,
+    "cpu": 3155.0,
+    "runs": 4,
+    "hashes": [
+     "7c356f0e5378bd98"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.2
+  },
+  "video-tightjpeg": {
+   "blood-vnc": {
+    "wall": 334.44,
+    "min": 324.11,
+    "max": 384.49,
+    "cpu": 1865.0,
+    "runs": 4,
+    "hashes": [
+     "2a753cd968cd267c"
+    ],
+    "version": "dev",
+    "exact": false
+   },
+   "noVNC": {
+    "wall": 1467.85,
+    "min": 1435.89,
+    "max": 1558.55,
+    "cpu": 2480.0,
+    "runs": 4,
+    "hashes": [
+     "963fe2af2f83115f"
+    ],
+    "version": "1.7.0",
+    "exact": true
+   },
+   "load": 4.6
+  }
+ }
+}

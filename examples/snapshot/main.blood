@@ -1,0 +1,40 @@
+/// `snapshot PORT FILE`: writes the desktop of a server on this machine, without a password, as a PPM picture.
+namespace bv.snapshot
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a: Vec<str> = std.os.args()
+        if a.len() != 2 {
+            std.sys.Stdio.eprintln("usage: snapshot PORT FILE")
+            return 2
+        }
+        try {
+            let port: u16 = std.num.parse_u64(a[0])?.to_u16()
+            let net: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move net)
+            let s: bv.Session = bv.Session.new(bv.Options { quality: -1 })
+            let fb: Vec<u8> = []
+            let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+            let painted: bool = false
+            while !painted {
+                got.clear()
+                if std.sys.Net.recv_upto(net, mut got, 65536)? == 0 { return 1 }
+                s.feed(got, mut fb)
+                // After a new size the session waits for a framebuffer that fits.
+                while fb.len() != s.frame_bytes() {
+                    fb = Vec.zeroed_u8(s.frame_bytes())
+                    s.feed([], mut fb)
+                }
+                for e in s.events { if e.kind == bv.Kind.Frame { painted = true } }
+                s.events.clear()
+                std.sys.Net.send(net, s.out)?
+                s.out.clear()
+            }
+            let out: Vec<u8> = []
+            out.push_str("P6\n${s.width} ${s.height}\n255\n")
+            for i in 0..s.width * s.height { out.push_bytes(fb.view_of()[i * 4..i * 4 + 3]) }
+            std.sys.Fs.write(a[1], out)?
+            0
+        } catch { _ => 1 }
+    }
+}

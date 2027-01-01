@@ -1,0 +1,299 @@
+/// Exports for JavaScript, C and Rust. A client is an opaque handle; slices cross as pointer and length.
+/// The caller owns the framebuffer and passes it to each `bv_feed`.
+namespace bv
+
+pub fn root() -> u8 { 0 }
+
+fn options_of(shared: u32, encoding: i32, quality: i32, compression: i32, stream: u32, cursor: u32) -> Options {
+    Options { shared: shared != 0, encoding, quality, compression, stream: stream != 0, cursor: cursor != 0 }
+}
+
+@export("bv_new")
+pub fn abi_new(shared: u32, encoding: i32, quality: i32, compression: i32, stream: u32, cursor: u32) -> u64 {
+    std.hot.box_new_shared(Session.new(options_of(shared, encoding, quality, compression, stream, cursor)))
+}
+
+@export("bv_free")
+pub fn abi_free(h: u64) { std.hot.box_drop<Session>(h) }
+
+@export("bv_configure")
+pub fn abi_configure(h: u64, shared: u32, encoding: i32, quality: i32, compression: i32, stream: u32, cursor: u32) {
+    std.hot.with_box_mut<Session, ()>(h) { mut s => s.configure(options_of(shared, encoding, quality, compression, stream, cursor)) }
+}
+
+/// How many threads `bv_feed` may use: 1 for none but the caller's, 0 for up to 8. WebAssembly has only one.
+@export("bv_threads")
+pub fn abi_threads(h: u64, n: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.threads = n.to_u64() } }
+
+/// Decodes bytes from the server into the framebuffer of `width * height * 4` bytes. Returns how many events
+/// wait. After a `Connected` or `Resize` event, call it again with a framebuffer of the new size.
+@export("bv_feed")
+pub fn abi_feed(h: u64, data: [u8], mut fb: [u8]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    // Known when compiling, which keeps the thread pool out of the WebAssembly file.
+    if std.os.target() == .Wasm { s.feed(data, mut fb) } else { provide { std.tasks.PoolTasks } { s.feed_parallel(data, mut fb) } }
+    let n: u32 = s.events_ready().to_u32()
+    std.hot.box_put<Session>(h, move s)
+    n
+}
+
+// ── Pictures decoded by the host ──────────────────────────────────────────────────────────────
+
+/// With 1, the host decodes JPEG pictures. After each `bv_feed`, get them with `bv_pictures` and `bv_pictures_take`,
+/// or leave them to `bv_pictures_keep`. Give the pixels to `bv_picture_put`. While `bv_blocked` says 1, keep new input
+/// back; then go on with an empty `bv_feed`.
+@export("bv_outside")
+pub fn abi_outside(h: u64, on: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.outside = on != 0 } }
+
+@export("bv_blocked")
+pub fn abi_blocked(h: u64) -> u32 { std.hot.with_box<Session, u32>(h) { s => if s.batch.blocked { 1 } else { 0 } } }
+
+/// Writes number, bytes, width and height of each new picture. Returns how many there are, at most 256.
+@export("bv_pictures")
+pub fn abi_pictures(h: u64, mut out: [u32]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    let all: Vec<(u64, u64, u64, u64)> = s.pictures_to_take()
+    let n: u64 = std.num.min(all.len(), out.len() / 4)
+    for i in 0..n {
+        let (id, bytes, width, height) = all[i]
+        out[i * 4] = (id & 0xffffffff).to_u32()
+        out[i * 4 + 1] = bytes.to_u32()
+        out[i * 4 + 2] = width.to_u32()
+        out[i * 4 + 3] = height.to_u32()
+    }
+    std.hot.box_put<Session>(h, move s)
+    n.to_u32()
+}
+
+/// Copies the files of the new pictures, one after another.
+@export("bv_pictures_take")
+pub fn abi_pictures_take(h: u64, mut out: [u8]) {
+    let s: Session = std.hot.box_take<Session>(h)
+    let data: Vec<u8> = s.take_pictures()
+    let n: u64 = std.num.min(data.len(), out.len())
+    if n > 0 { let _ = std.slice.copy_bytes(mut out[0..n], data.view_of()[0..n]) }
+    std.hot.box_put<Session>(h, move s)
+}
+
+/// Decodes the new pictures here. Returns how many events may be handled now.
+@export("bv_pictures_keep")
+pub fn abi_pictures_keep(h: u64, mut fb: [u8]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    s.keep_pictures(mut fb)
+    let n: u32 = s.events_ready().to_u32()
+    std.hot.box_put<Session>(h, move s)
+    n
+}
+
+/// Takes a picture's pixels, or none if it was damaged. Returns how many events may be handled now.
+@export("bv_picture_put")
+pub fn abi_picture_put(h: u64, id: u32, px: [u8], mut fb: [u8]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    s.put_picture(id.to_u64(), px, mut fb)
+    let n: u32 = s.events_ready().to_u32()
+    std.hot.box_put<Session>(h, move s)
+    n
+}
+
+/// A decoder for a worker.
+@export("bv_jpeg_new")
+pub fn abi_jpeg_new() -> u64 { std.hot.box_new_shared(Jpeg.new()) }
+
+/// Decodes a JPEG file of exactly this size to RGBA. Returns 0 if it is damaged.
+@export("bv_jpeg_decode")
+pub fn abi_jpeg_decode(h: u64, file: [u8], width: u32, height: u32, mut px: [u8]) -> u32 {
+    let w: u64 = width.to_u64()
+    if px.len() != w * height.to_u64() * 4 { return 0 }
+    let j: Jpeg = std.hot.box_take<Jpeg>(h)
+    let good: bool = try { j.decode(file, mut px, w * 4, Rect { x: 0, y: 0, w, h: height.to_u64() })?; true } catch { _ => false }
+    std.hot.box_put<Jpeg>(h, move j)
+    if good { 1 } else { 0 }
+}
+
+/// Moves bytes for the server to `out` and returns how many. Call until it returns 0.
+@export("bv_take_out")
+pub fn abi_take_out(h: u64, mut out: [u8]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    let n: u64 = std.num.min(s.out.len(), out.len())
+    for i in 0..n { out[i] = s.out[i] }
+    s.out.consume(n)
+    std.hot.box_put<Session>(h, move s)
+    n.to_u32()
+}
+
+/// Numbers of event kinds, for the ABI.
+fn Kind.code(k: Kind) -> u32 {
+    match k {
+        .Connected => 1
+        .Resize => 2
+        .Frame => 3
+        .Bell => 4
+        .Clipboard => 5
+        .Cursor => 6
+        .Name => 7
+        .Credentials => 8
+        .Refused => 9
+        .Failed => 10
+        .Abilities => 11
+    }
+}
+
+/// Writes the first event as kind, a, b, c, d, bytes of text. Returns 0 if there is none.
+@export("bv_event")
+pub fn abi_event(h: u64, mut out: [u32]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    let any: bool = s.events.len() > 0
+    if any {
+        let e: view Event = s.events[0]
+        out[0] = e.kind.code()
+        out[1] = e.a
+        out[2] = e.b
+        out[3] = e.c
+        out[4] = e.d
+        out[5] = e.text.len().to_u32()
+    }
+    std.hot.box_put<Session>(h, move s)
+    if any { 1 } else { 0 }
+}
+
+/// Copies the text of the first event, and drops the event.
+@export("bv_event_text")
+pub fn abi_event_text(h: u64, mut out: [u8]) {
+    let s: Session = std.hot.box_take<Session>(h)
+    if s.events.len() > 0 {
+        let n: u64 = std.num.min(s.events[0].text.len(), out.len())
+        if n > 0 { let _ = std.slice.copy_bytes(mut out[0..n], s.events[0].text.view_of()[0..n]) }
+        let _ = s.events.try_remove(0)
+    }
+    std.hot.box_put<Session>(h, move s)
+}
+
+/// Writes changed areas as x, y, width, height, and forgets them. Returns how many. There are at most 129.
+@export("bv_take_damage")
+pub fn abi_take_damage(h: u64, mut out: [u32]) -> u32 {
+    let s: Session = std.hot.box_take<Session>(h)
+    let n: u64 = std.num.min(s.damage.len(), out.len() / 4)
+    for i in 0..n {
+        let r: Rect = s.damage[i]
+        out[i * 4] = r.x.to_u32()
+        out[i * 4 + 1] = r.y.to_u32()
+        out[i * 4 + 2] = r.w.to_u32()
+        out[i * 4 + 3] = r.h.to_u32()
+    }
+    s.damage.clear()
+    std.hot.box_put<Session>(h, move s)
+    n.to_u32()
+}
+
+@export("bv_width")
+pub fn abi_width(h: u64) -> u32 { std.hot.with_box<Session, u32>(h) { s => s.width.to_u32() } }
+
+@export("bv_height")
+pub fn abi_height(h: u64) -> u32 { std.hot.with_box<Session, u32>(h) { s => s.height.to_u32() } }
+
+@export("bv_abilities")
+pub fn abi_abilities(h: u64) -> u32 { std.hot.with_box<Session, u32>(h) { s => s.abilities } }
+
+@export("bv_updates")
+pub fn abi_updates(h: u64) -> u32 { std.hot.with_box<Session, u32>(h) { s => (s.updates & 0xffffffff).to_u32() } }
+
+@export("bv_key")
+pub fn abi_key(h: u64, keysym: u32, code: u32, down: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.key(keysym, code, down != 0) } }
+
+@export("bv_pointer")
+pub fn abi_pointer(h: u64, x: u32, y: u32, buttons: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.pointer(x, y, buttons) } }
+
+@export("bv_credentials")
+pub fn abi_credentials(h: u64, user: [u8], password: [u8]) {
+    let s: Session = std.hot.box_take<Session>(h)
+    s.credentials(user, password)
+    std.hot.box_put<Session>(h, move s)
+}
+
+@export("bv_clipboard")
+pub fn abi_clipboard(h: u64, text: [u8]) {
+    let s: Session = std.hot.box_take<Session>(h)
+    s.set_clipboard(text)
+    std.hot.box_put<Session>(h, move s)
+}
+
+/// Returns 0 if the server can't be resized.
+@export("bv_resize")
+pub fn abi_resize(h: u64, width: u32, height: u32) -> u32 {
+    std.hot.with_box_mut<Session, u32>(h) { mut s => if s.resize(width, height) { 1 } else { 0 } }
+}
+
+@export("bv_power")
+pub fn abi_power(h: u64, what: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.power((what & 255).to_u8()) } }
+
+@export("bv_request")
+pub fn abi_request(h: u64, changes_only: u32) { std.hot.with_box_mut<Session, ()>(h) { mut s => s.request(changes_only != 0) } }
+
+@export("bv_keysym")
+pub fn abi_keysym(c: u32) -> u32 { keysym_of(c) }
+
+// ── The kitty graphics protocol ───────────────────────────────────────────────────────────────
+
+pub struct Drawer { kitty: Kitty, out: Vec<u8>, damage: Vec<Rect> }
+
+/// `tiles` for terminals that can't edit an image in place.
+@export("bv_kitty_new")
+pub fn abi_kitty_new(id: u32, tiles: u32, compress: u32) -> u64 {
+    let k: Kitty = Kitty.new(id)
+    if tiles != 0 { k.picture = .Tiles }
+    k.compress = compress != 0
+    std.hot.box_new_shared(Drawer { kitty: move k, out: [], damage: [] })
+}
+
+@export("bv_kitty_free")
+pub fn abi_kitty_free(h: u64) { std.hot.box_drop<Drawer>(h) }
+
+@export("bv_kitty_place")
+pub fn abi_kitty_place(h: u64, width: u32, height: u32, cols: u32, rows: u32, cell_w: u32, cell_h: u32) {
+    std.hot.with_box_mut<Drawer, ()>(h) { mut d =>
+        d.kitty.place(width.to_u64(), height.to_u64(), cols.to_u64(), rows.to_u64(), cell_w.to_u64(), cell_h.to_u64())
+    }
+}
+
+/// Encodes the changed areas (x, y, width, height each). Returns the bytes to fetch with `bv_kitty_take`.
+@export("bv_kitty_draw")
+pub fn abi_kitty_draw(h: u64, fb: [u8], areas: [u32]) -> u64 {
+    let d: Drawer = std.hot.box_take<Drawer>(h)
+    d.damage.clear()
+    for i in 0..areas.len() / 4 {
+        d.damage.push(Rect { x: areas[i * 4].to_u64(), y: areas[i * 4 + 1].to_u64(), w: areas[i * 4 + 2].to_u64(), h: areas[i * 4 + 3].to_u64() })
+    }
+    d.out.clear()
+    let _ = d.kitty.draw(fb, d.damage, mut d.out)
+    let n: u64 = d.out.len()
+    std.hot.box_put<Drawer>(h, move d)
+    n
+}
+
+/// Encodes the removal of the picture.
+@export("bv_kitty_remove")
+pub fn abi_kitty_remove(h: u64) -> u64 {
+    let d: Drawer = std.hot.box_take<Drawer>(h)
+    d.out.clear()
+    d.kitty.remove(mut d.out)
+    let n: u64 = d.out.len()
+    std.hot.box_put<Drawer>(h, move d)
+    n
+}
+
+@export("bv_kitty_take")
+pub fn abi_kitty_take(h: u64, mut out: [u8]) {
+    let d: Drawer = std.hot.box_take<Drawer>(h)
+    let n: u64 = std.num.min(d.out.len(), out.len())
+    if n > 0 { let _ = std.slice.copy_bytes(mut out[0..n], d.out.view_of()[0..n]) }
+    std.hot.box_put<Drawer>(h, move d)
+}
+
+/// The framebuffer pixel under a terminal pixel, as `y << 32 | x`.
+@export("bv_kitty_locate")
+pub fn abi_kitty_locate(h: u64, px: u32, py: u32) -> u64 {
+    std.hot.with_box<Drawer, u64>(h) { d =>
+        let (x, y) = d.kitty.locate(px.to_u64(), py.to_u64())
+        (y.to_u64() << 32) | x.to_u64()
+    }
+}

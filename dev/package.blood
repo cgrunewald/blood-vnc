@@ -1,0 +1,5 @@
+/// Development programs: microbenchmarks and replaying recordings.
+Package {
+    name: "bv.dev"
+    deps: [Dep { name: "bv", source: .Path { path: "../core" }, caps: [.Scheduler], allow_ffi: true }]
+}

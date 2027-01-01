@@ -1,0 +1,40 @@
+<!doctype html><meta charset=utf-8><title>VNC browser benchmark</title>
+<style>html,body{margin:0;height:100%}#screen{width:100vw;height:100vh}</style><div id=screen></div>
+<script type=module>
+// ?lib=novnc|blood &url=ws://... [&wait=1: start on window.go()]. Result in window.result (see ../CONTRACT.md).
+const q = new URLSearchParams(location.search), lib = q.get('lib'), el = document.getElementById('screen');
+const mods = { novnc: '/bench/rivals/novnc-adapter.js', blood: '/packages/web/rfb.js' };
+const later = () => { let r, p = new Promise(x => r = x); p.resolve = r; return p; };
+async function run() {
+  const mod = await import(mods[lib]), RFB = mod.default;
+  if (q.get('wait')) { const g = later(); window.go = g.resolve; window.ready = true; await g; }
+  const connected = later(), bell = later(); let t0;
+  const rfb = new RFB(el, q.get('url'));
+  rfb.addEventListener('connect', () => { t0 = performance.now(); connected.resolve(); });
+  rfb.addEventListener('bell', () => bell.resolve());
+  rfb.addEventListener('disconnect', e => fail('disconnected, clean=' + e.detail?.clean));
+  await bell; await mod.drained?.(rfb);
+  // Copy the visible canvas and read it back in this same task. The one-pixel read makes the browser finish all queued
+  // canvas work, so it belongs to the measured time. The hash is of this very snapshot.
+  const src = el.querySelector('canvas'), snap = new OffscreenCanvas(src.width, src.height), g = snap.getContext('2d');
+  g.drawImage(src, 0, 0); g.getImageData(0, 0, 1, 1);
+  const wall_ms = performance.now() - t0;
+  const { width, height } = src, d = new Uint32Array(g.getImageData(0, 0, width, height).data.buffer);
+  // 64-bit hash in two 32-bit halves; the multiplier is 2^40 + 0x1b3
+  let hi = 0xcbf29ce4, lo = 0x84222325;
+  for (let i = 0; i < d.length; i++) {
+    lo = (lo ^ (d[i] & 0xffffff)) >>> 0;
+    const p = lo * 0x1b3, l = p >>> 0, c = (p - l) / 4294967296;
+    hi = (Math.imul(hi, 0x1b3) + c + (lo << 8)) >>> 0; lo = l;
+  }
+  const hash = hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0');
+  let max_diff = null, mean_diff = null;
+  if (q.get('ref')) {
+    const a = new Uint8Array(d.buffer), b = new Uint8Array(await (await fetch(q.get('ref'))).arrayBuffer()); let m = 0, s = 0;
+    if (a.length == b.length) { for (let i = 0; i < a.length; i++) if ((i & 3) != 3) { const e = Math.abs(a[i] - b[i]); s += e; if (e > m) m = e; } max_diff = m; mean_diff = s / (a.length * .75); }
+  }
+  window.result = { lib, version: mod.version ?? RFB.version ?? 'dev', updates: null, wall_ms, cpu_ms: null, width, height, hash, max_diff, mean_diff };
+}
+const fail = m => { window.result ??= { lib, error: String(m) }; };
+addEventListener('error', e => fail(e.message)); run().catch(e => fail(e.stack || e));
+</script>

@@ -1,0 +1,33 @@
+/// `inflate FILE EXPECTED`: decodes a file of [u32 le size][bytes] zlib pieces and compares the output.
+namespace bv.dev.inflate
+
+pub fn main() -> u8 fails { std.sys.IoError, bv.Fault } {
+    provide { std.sys.Host } {
+        let a: Vec<str> = std.os.args()
+        let d: Vec<u8> = std.sys.Fs.read(a[0])?
+        let want: Vec<u8> = std.sys.Fs.read(a[1])?
+        let best: u64 = std.u64.MAX
+        let ok: bool = true
+        for round in 0..12 {
+            let z: bv.Inflate = bv.Inflate.new()
+            let at: u64 = 0
+            let total: u64 = 0
+            let t: u64 = std.perf.now_ns()
+            while at < d.len() {
+                let n: u64 = std.bytes.load_u32_le(d, at).to_u64()
+                let from: u64 = z.feed(d[at + 4..at + 4 + n], 1000000000)?
+                if round == 0 {
+                    let got: u64 = z.at - from
+                    if total + got > want.len() || z.out.view_of()[from..z.at] != want.view_of()[total..total + got] { ok = false }
+                }
+                total += z.at - from
+                at += 4 + n
+            }
+            let e: u64 = std.perf.now_ns() - t
+            if e < best { best = e }
+            if total != want.len() { ok = false }
+        }
+        std.sys.Stdio.eprintln("ok=$ok  ${want.len() * 1000 / best} MB/s")
+        if ok { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "bench-blood"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+blood-vnc = { path = "../../crates/blood-vnc" }
+[profile.release]
+opt-level = 3
+[workspace]
