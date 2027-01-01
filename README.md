@@ -15,6 +15,8 @@ blood-vnc is a VNC client library written in [Blood](https://github.com/anomalyc
 
 The core does no networking of its own. You pass it bytes from the server and a framebuffer. It updates the pixels and gives you events and the bytes to send back.
 
+It also has a [server](#server), for Rust and Blood: you show it a screen, and it sends VNC clients what changed.
+
 ## Build
 
 You need Blood 0.0.25. The browser build also needs `wasm-ld`.
@@ -91,6 +93,27 @@ In the browser, JPEG is decoded in up to 6 Web Workers and everything else on on
 - **Security types:** None, VNC password, Tight (None, VNC and Unix login), VeNCrypt without TLS (Plain, None and VNC)
 - **Encodings:** Raw, CopyRect, RRE, CoRRE, Hextile, Zlib, ZlibHex, Tight (including JPEG), TRLE, ZRLE
 - **Extensions:** desktop resizing, remote cursors, desktop name, continuous updates, fences, QEMU key codes, extra mouse buttons, power control, UTF-8 clipboard
+
+## Server
+
+`Server` is one client's connection, without I/O. `Guest` runs it over a TCP stream:
+
+```rust
+let server = blood_vnc::Server::new(800, 600, "my screen", Some("secret"));
+let mut guest = blood_vnc::Guest::new(stream, server, Duration::from_millis(16))?;
+loop {
+    for request in guest.wait()? { /* keys, pointer, clipboard */ }
+    guest.show(&pixels)?;  // RGBA; only what changed is sent
+}
+```
+
+`cargo run --example serve -- 127.0.0.1:5900 secret` is a screen to paint on.
+
+- **It does not capture the desktop.** You give it the pixels, and it gives you the input to act on.
+- **Security types:** None, VNC password
+- **Encodings:** Tight without JPEG, Hextile, Raw, in any true-colour pixel format
+- **Extensions:** desktop size, remote cursors, desktop name, QEMU key codes, UTF-8 clipboard
+- VNC passwords are weak: only 8 characters count, and nothing is encrypted. Listen on `127.0.0.1` and use a tunnel.
 
 ## Limitations
 

@@ -232,6 +232,124 @@ pub fn abi_request(h: u64, changes_only: u32) { std.hot.with_box_mut<Session, ()
 @export("bv_keysym")
 pub fn abi_keysym(c: u32) -> u32 { keysym_of(c) }
 
+// ── The server ────────────────────────────────────────────────────────────────────────────────
+
+/// A server for one client. `challenge` is 16 random bytes; an empty password lets everyone in.
+@export("bv_server_new")
+pub fn abi_server_new(width: u32, height: u32, name: [u8], password: [u8], challenge: [u8]) -> u64 {
+    let c: [u8; 16] = [0u8; 16]
+    for i in 0..std.num.min(challenge.len(), 16) { c[i] = challenge[i] }
+    std.hot.box_new_shared(Server.new(width.to_u64(), height.to_u64(), name, password, c))
+}
+
+@export("bv_server_free")
+pub fn abi_server_free(h: u64) { std.hot.box_drop<Server>(h) }
+
+/// Handles bytes from the client. Returns how many events wait.
+@export("bv_server_feed")
+pub fn abi_server_feed(h: u64, data: [u8]) -> u32 {
+    let s: Server = std.hot.box_take<Server>(h)
+    s.feed(data)
+    let n: u32 = s.heard.len().to_u32()
+    std.hot.box_put<Server>(h, move s)
+    n
+}
+
+/// Numbers of event kinds, for the ABI.
+fn Word.code(w: Word) -> u32 {
+    match w {
+        .Joined => 1
+        .Key => 2
+        .Pointer => 3
+        .Clipboard => 4
+        .Denied => 5
+        .Failed => 6
+    }
+}
+
+/// Writes the event `i` of those that wait as kind, a, b, c, bytes of text.
+@export("bv_server_event")
+pub fn abi_server_event(h: u64, i: u32, mut out: [u32]) {
+    std.hot.with_box<Server, ()>(h) { s =>
+        let e: view Heard = s.heard[i.to_u64()]
+        out[0] = e.word.code()
+        out[1] = e.a
+        out[2] = e.b
+        out[3] = e.c
+        out[4] = e.text.len().to_u32()
+    }
+}
+
+@export("bv_server_event_text")
+pub fn abi_server_event_text(h: u64, i: u32, mut out: [u8]) {
+    let s: Server = std.hot.box_take<Server>(h)
+    let n: u64 = std.num.min(s.heard[i.to_u64()].text.len(), out.len())
+    if n > 0 { let _ = std.slice.copy_bytes(mut out[0..n], s.heard[i.to_u64()].text.view_of()[0..n]) }
+    std.hot.box_put<Server>(h, move s)
+}
+
+/// Forgets the events.
+@export("bv_server_heard")
+pub fn abi_server_heard(h: u64) { std.hot.with_box_mut<Server, ()>(h) { mut s => s.heard.clear() } }
+
+/// How many bytes wait for the client.
+@export("bv_server_out")
+pub fn abi_server_out(h: u64) -> u64 { std.hot.with_box<Server, u64>(h) { s => s.out.len() } }
+
+/// Moves them to `out`, which must have room for all.
+@export("bv_server_take_out")
+pub fn abi_server_take_out(h: u64, mut out: [u8]) {
+    let s: Server = std.hot.box_take<Server>(h)
+    let n: u64 = std.num.min(s.out.len(), out.len())
+    if n > 0 { let _ = std.slice.copy_bytes(mut out[0..n], s.out.view_of()[0..n]) }
+    s.out.consume(n)
+    std.hot.box_put<Server>(h, move s)
+}
+
+/// Returns 1 if it sent an update.
+@export("bv_server_show")
+pub fn abi_server_show(h: u64, fb: [u8]) -> u32 {
+    let s: Server = std.hot.box_take<Server>(h)
+    let sent: bool = s.show(fb)
+    std.hot.box_put<Server>(h, move s)
+    if sent { 1 } else { 0 }
+}
+
+/// Bits: 1 the client waits for an update, 2 it draws the pointer itself, 4 the connection is over.
+@export("bv_server_state")
+pub fn abi_server_state(h: u64) -> u32 {
+    std.hot.with_box<Server, u32>(h) { s =>
+        (if s.waiting() { 1u32 } else { 0u32 }) | (if s.draws_cursor() { 2u32 } else { 0u32 }) | (if s.turn == Turn.Closed { 4u32 } else { 0u32 })
+    }
+}
+
+@export("bv_server_resize")
+pub fn abi_server_resize(h: u64, width: u32, height: u32) { std.hot.with_box_mut<Server, ()>(h) { mut s => s.resize(width.to_u64(), height.to_u64()) } }
+
+@export("bv_server_cursor")
+pub fn abi_server_cursor(h: u64, w: u32, hgt: u32, x: u32, y: u32, px: [u8]) {
+    let s: Server = std.hot.box_take<Server>(h)
+    s.set_cursor(w.to_u64(), hgt.to_u64(), x.to_u64(), y.to_u64(), px)
+    std.hot.box_put<Server>(h, move s)
+}
+
+@export("bv_server_clipboard")
+pub fn abi_server_clipboard(h: u64, text: [u8]) {
+    let s: Server = std.hot.box_take<Server>(h)
+    s.set_clipboard(text)
+    std.hot.box_put<Server>(h, move s)
+}
+
+@export("bv_server_name")
+pub fn abi_server_name(h: u64, name: [u8]) {
+    let s: Server = std.hot.box_take<Server>(h)
+    s.rename(name)
+    std.hot.box_put<Server>(h, move s)
+}
+
+@export("bv_server_bell")
+pub fn abi_server_bell(h: u64) { std.hot.with_box_mut<Server, ()>(h) { mut s => s.bell() } }
+
 // ── The kitty graphics protocol ───────────────────────────────────────────────────────────────
 
 pub struct Drawer { kitty: Kitty, out: Vec<u8>, damage: Vec<Rect> }

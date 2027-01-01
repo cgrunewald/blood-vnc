@@ -1,4 +1,4 @@
-//! A VNC (RFB) client whose core is written in Blood and linked as a static library.
+//! A VNC (RFB) client and server whose core is written in Blood and linked as a static library.
 //!
 //! [`Client`] does no I/O: give it what the server sent, send what [`Client::take_out`] returns, and read the
 //! framebuffer. [`Connection`] does that over a TCP stream. [`Kitty`] shows the framebuffer in a terminal.
@@ -15,6 +15,9 @@
 //! }
 //! # Ok::<(), std::io::Error>(())
 //! ```
+//!
+//! [`Server`] is the other side: show it a screen, and it sends a client what changed. [`Guest`] does that over a TCP
+//! stream.
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
@@ -42,6 +45,21 @@ mod ffi {
         pub fn bv_power(h: u64, what: u32);
         pub fn bv_request(h: u64, changes_only: u32);
         pub fn bv_keysym(c: u32) -> u32;
+        pub fn bv_server_new(w: u32, h: u32, name: *const u8, name_len: usize, password: *const u8, password_len: usize, challenge: *const u8, challenge_len: usize) -> u64;
+        pub fn bv_server_free(h: u64);
+        pub fn bv_server_feed(h: u64, data: *const u8, len: usize) -> u32;
+        pub fn bv_server_event(h: u64, i: u32, out: *mut u32, len: usize);
+        pub fn bv_server_event_text(h: u64, i: u32, out: *mut u8, len: usize);
+        pub fn bv_server_heard(h: u64);
+        pub fn bv_server_out(h: u64) -> u64;
+        pub fn bv_server_take_out(h: u64, out: *mut u8, len: usize);
+        pub fn bv_server_show(h: u64, fb: *const u8, len: usize) -> u32;
+        pub fn bv_server_state(h: u64) -> u32;
+        pub fn bv_server_resize(h: u64, width: u32, height: u32);
+        pub fn bv_server_cursor(h: u64, w: u32, hgt: u32, x: u32, y: u32, px: *const u8, len: usize);
+        pub fn bv_server_clipboard(h: u64, text: *const u8, len: usize);
+        pub fn bv_server_name(h: u64, name: *const u8, len: usize);
+        pub fn bv_server_bell(h: u64);
         pub fn bv_kitty_new(id: u32, tiles: u32, compress: u32) -> u64;
         pub fn bv_kitty_free(h: u64);
         pub fn bv_kitty_place(h: u64, width: u32, height: u32, cols: u32, rows: u32, cell_w: u32, cell_h: u32);
@@ -320,6 +338,194 @@ impl Connection {
     /// Sends keys, pointer moves and requests now.
     pub fn flush(&mut self) -> io::Result<()> {
         let out = self.client.take_out();
+        self.stream.write_all(&out)
+    }
+
+    pub fn stream(&self) -> &TcpStream {
+        &self.stream
+    }
+}
+
+/// What a client did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// It may see the screen now. `shared`: others may stay connected.
+    Joined { shared: bool },
+    /// `code` is the key's XT scan code (`0xe0 xx` as `0x80 | xx`), or 0 if the client didn't say.
+    Key { keysym: u32, code: u32, down: bool },
+    /// Buttons from bit 0: left, middle, right, wheel up, down, left, right.
+    Pointer { x: u32, y: u32, buttons: u32 },
+    Clipboard(String),
+    /// The password was wrong. The connection is over.
+    Denied,
+    /// What came made no sense. The connection is over.
+    Failed(String),
+}
+
+/// The server side of one client's connection, without its I/O: give it what the client sent, send what
+/// [`Server::take_out`] returns, and call [`Server::show`] with the screen whenever it may have changed.
+///
+/// There is no encryption, and VNC reads only 8 characters of a password. Listen on this machine only and use a tunnel.
+pub struct Server {
+    handle: u64,
+    _one: PhantomData<Cell<()>>,
+    size: (u32, u32),
+}
+
+impl Server {
+    /// Without a password, everyone may come in.
+    pub fn new(width: u16, height: u16, name: &str, password: Option<&str>) -> Server {
+        let (password, salt) = (password.unwrap_or(""), salt());
+        let (w, h) = (u32::from(width), u32::from(height));
+        let handle = unsafe { ffi::bv_server_new(w, h, name.as_ptr(), name.len(), password.as_ptr(), password.len(), salt.as_ptr(), salt.len()) };
+        Server { handle, _one: PhantomData, size: (w, h) }
+    }
+
+    /// Handles bytes from the client and returns what it did.
+    pub fn feed(&mut self, data: &[u8]) -> Vec<Request> {
+        let n = unsafe { ffi::bv_server_feed(self.handle, data.as_ptr(), data.len()) };
+        self.check();
+        let all = (0..n).map(|i| self.request(i)).collect();
+        unsafe { ffi::bv_server_heard(self.handle) };
+        all
+    }
+
+    fn check(&self) {
+        // A bug in the core, never something a client may cause.
+        let trap = unsafe { ffi::bvrt_last_trap_code() };
+        assert!(trap == 0, "blood-vnc's core trapped (code {trap})");
+    }
+
+    fn request(&self, i: u32) -> Request {
+        let mut e = [0u32; 5];
+        unsafe { ffi::bv_server_event(self.handle, i, e.as_mut_ptr(), e.len()) };
+        let mut text = vec![0u8; e[4] as usize];
+        unsafe { ffi::bv_server_event_text(self.handle, i, text.as_mut_ptr(), text.len()) };
+        let text = String::from_utf8_lossy(&text).into_owned();
+        match e[0] {
+            1 => Request::Joined { shared: e[1] != 0 },
+            2 => Request::Key { keysym: e[1], code: e[3], down: e[2] != 0 },
+            3 => Request::Pointer { x: e[1], y: e[2], buttons: e[3] },
+            4 => Request::Clipboard(text),
+            5 => Request::Denied,
+            _ => Request::Failed(text),
+        }
+    }
+
+    /// Bytes that must go to the client. Send them after every other call.
+    pub fn take_out(&mut self) -> Vec<u8> {
+        let mut out = vec![0u8; unsafe { ffi::bv_server_out(self.handle) } as usize];
+        unsafe { ffi::bv_server_take_out(self.handle, out.as_mut_ptr(), out.len()) };
+        out
+    }
+
+    /// Sends what changed on the screen since the client last got it, if it waits for an update. `pixels` are rows from
+    /// the top, 4 bytes each: red, green, blue and one that doesn't matter. Returns whether there was anything to send.
+    ///
+    /// Call it only when what it sent before has gone out. A slow client then gets fewer updates, not late ones.
+    pub fn show(&mut self, pixels: &[u8]) -> bool {
+        assert_eq!(pixels.len(), self.size.0 as usize * self.size.1 as usize * 4, "the screen is {}x{}", self.size.0, self.size.1);
+        let sent = unsafe { ffi::bv_server_show(self.handle, pixels.as_ptr(), pixels.len()) != 0 };
+        self.check();
+        sent
+    }
+
+    /// The client waits for an update.
+    pub fn waiting(&self) -> bool {
+        unsafe { ffi::bv_server_state(self.handle) & 1 != 0 }
+    }
+
+    /// The client draws the pointer itself: see [`Server::set_cursor`]. Otherwise draw it into the screen.
+    pub fn draws_cursor(&self) -> bool {
+        unsafe { ffi::bv_server_state(self.handle) & 2 != 0 }
+    }
+
+    /// The connection is over. Close it when [`Server::take_out`] has been sent.
+    pub fn closed(&self) -> bool {
+        unsafe { ffi::bv_server_state(self.handle) & 4 != 0 }
+    }
+
+    /// The screen has another size from the next [`Server::show`] on. Ends the connection of a client that can't follow.
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.size = (width.into(), height.into());
+        unsafe { ffi::bv_server_resize(self.handle, width.into(), height.into()) }
+    }
+
+    /// The pointer's image as RGBA, and the pixel of it that points.
+    pub fn set_cursor(&mut self, width: u16, height: u16, hot: (u16, u16), rgba: &[u8]) {
+        assert_eq!(rgba.len(), width as usize * height as usize * 4);
+        unsafe { ffi::bv_server_cursor(self.handle, width.into(), height.into(), hot.0.into(), hot.1.into(), rgba.as_ptr(), rgba.len()) }
+    }
+
+    pub fn set_clipboard(&mut self, text: &str) {
+        unsafe { ffi::bv_server_clipboard(self.handle, text.as_ptr(), text.len()) }
+    }
+
+    pub fn set_name(&mut self, name: &str) {
+        unsafe { ffi::bv_server_name(self.handle, name.as_ptr(), name.len()) }
+    }
+
+    pub fn bell(&mut self) {
+        unsafe { ffi::bv_server_bell(self.handle) }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        unsafe { ffi::bv_server_free(self.handle) }
+    }
+}
+
+/// 16 bytes that nobody can guess: the standard library seeds its hash maps from the system's random numbers.
+fn salt() -> [u8; 16] {
+    use std::hash::{BuildHasher, RandomState};
+    let mut b = [0; 16];
+    b[..8].copy_from_slice(&RandomState::new().hash_one(0u8).to_le_bytes());
+    b[8..].copy_from_slice(&RandomState::new().hash_one(1u8).to_le_bytes());
+    b
+}
+
+/// A client that connected to us over TCP, for one thread.
+pub struct Guest {
+    pub server: Server,
+    stream: TcpStream,
+    buffer: Vec<u8>,
+}
+
+impl Guest {
+    /// `pace` is how long [`Guest::wait`] waits for the client at most, and so how often the screen can change.
+    pub fn new(stream: TcpStream, server: Server, pace: std::time::Duration) -> io::Result<Guest> {
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(pace))?;
+        Ok(Guest { server, stream, buffer: vec![0; 65536] })
+    }
+
+    /// Sends what is waiting, reads once, and returns what the client did, if anything. Fails with `UnexpectedEof`
+    /// when it is gone or was sent away.
+    pub fn wait(&mut self) -> io::Result<Vec<Request>> {
+        self.flush()?;
+        if self.server.closed() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let n = match self.stream.read(&mut self.buffer) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => 0,
+            Err(e) => return Err(e),
+        };
+        let all = self.server.feed(&self.buffer[..n]);
+        self.flush()?;
+        Ok(all)
+    }
+
+    /// [`Server::show`], and sends it.
+    pub fn show(&mut self, pixels: &[u8]) -> io::Result<()> {
+        self.server.show(pixels);
+        self.flush()
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        let out = self.server.take_out();
         self.stream.write_all(&out)
     }
 

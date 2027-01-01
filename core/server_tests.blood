@@ -1,0 +1,243 @@
+namespace bv
+
+const SALT: [u8; 16] = [7, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// The client of this library and the server, with their screens.
+struct Pair { s: Server, c: Session, there: Vec<u8>, here: Vec<u8> }
+
+fn Pair.new(w: u64, h: u64, password: [u8], options: Options) -> Pair {
+    Pair { s: Server.new(w, h, b"desk", password, SALT), c: Session.new(options), there: Vec.zeroed_u8(w * h * 4), here: [] }
+}
+
+/// Carries bytes both ways until nobody has any, and lets the server show its screen.
+fn Pair.talk(mut p: Pair) {
+    for _ in 0..50 {
+        let _ = p.s.show(p.there)
+        if p.s.out.len() == 0 && p.c.out.len() == 0 { return }
+        let down: Vec<u8> = std.mem.take(mut p.s.out)
+        p.c.feed(down, mut p.here)
+        while p.c.phase == Phase.Ready && p.here.len() != p.c.frame_bytes() {
+            p.here = Vec.zeroed_u8(p.c.frame_bytes())
+            p.c.feed([], mut p.here)
+        }
+        let up: Vec<u8> = std.mem.take(mut p.c.out)
+        p.s.feed(up)
+    }
+    assert false
+}
+
+fn Pair.same(p: Pair) -> bool {
+    if p.here.len() != p.there.len() { return false }
+    for i in 0..p.there.len() { if p.here[i] != (if i % 4 == 3 { 255u8 } else { p.there[i] }) { return false } }
+    true
+}
+
+fn random(mut seed: u32) -> u32 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 17)
+    seed = seed ^ (seed << 5)
+    seed
+}
+
+/// Something of everything: one colour, two, a few, many.
+fn draw(mut fb: Vec<u8>, w: u64, h: u64, from: u32) {
+    let seed: u32 = from
+    for y in 0..h { for x in 0..w {
+        let n: u32 = random(mut seed)
+        let px: u32 = match (x / 20 + y / 20) % 4 {
+            0 => 0x332211
+            1 => if (n & 4) == 0 { 0xffffff } else { 0 }
+            2 => (n & 7) * 0x1f0b21
+            _ => n & 0xffffff
+        }
+        fb.put_u32_le((y * w + x) * 4, px)
+    } }
+}
+
+test "every encoding shows the same screen" {
+    for e in [ENC_TIGHT, ENC_HEXTILE, ENC_RAW] {
+        let p: Pair = Pair.new(131, 77, [], Options { encoding: e })
+        if e == ENC_RAW {
+            // This client always names all it can, so the server is told here.
+            p.talk()
+            p.s.tight = false
+            p.s.hextile = false
+        }
+        draw(mut p.there, 131, 77, 5)
+        p.talk()
+        assert p.c.phase == Phase.Ready
+        assert p.same()
+        draw(mut p.there, 131, 77, 99)
+        p.talk()
+        assert p.same()
+    }
+}
+
+test "a wide screen goes in pieces" {
+    let p: Pair = Pair.new(2100, 40, [], Options {})
+    draw(mut p.there, 2100, 40, 3)
+    p.talk()
+    assert p.same()
+}
+
+test "only what changed is sent" {
+    let p: Pair = Pair.new(200, 100, [], Options {})
+    draw(mut p.there, 200, 100, 5)
+    p.talk()
+    let full: u64 = p.s.out.len()
+    assert full == 0
+    assert p.s.waiting()
+    assert !p.s.show(p.there)
+    p.there.put_u32_le((50 * 200 + 70) * 4, 0x123456)
+    p.c.damage.clear()
+    assert p.s.show(p.there)
+    assert p.s.out.len() < 1200
+    p.talk()
+    assert p.same()
+    assert p.c.damage.len() == 1
+    assert p.c.damage[0] == Rect { x: 64, y: 48, w: 16, h: 16 }
+}
+
+test "areas join below each other" {
+    let p: Pair = Pair.new(100, 100, [], Options {})
+    p.talk()
+    for y in 20u64..90u64 { p.there.put_u32_le((y * 100 + 40) * 4, 0xff) }
+    assert p.s.changes(p.there).view_of() == [Rect { x: 32, y: 16, w: 16, h: 80 }]
+    assert p.s.changes(p.there).len() == 0
+}
+
+test "the whole screen again when asked for" {
+    let p: Pair = Pair.new(64, 64, [], Options {})
+    draw(mut p.there, 64, 64, 5)
+    p.talk()
+    p.here = Vec.zeroed_u8(64 * 64 * 4)
+    p.c.request(false)
+    p.talk()
+    assert p.same()
+}
+
+test "other pixel formats" {
+    // 16 bits, big-endian, 5-6-5.
+    let s: Server = Server.new(2, 1, [], [], SALT)
+    s.feed(b"RFB 003.008\n\x01\x01")
+    s.out.clear()
+    s.feed([0u8, 0, 0, 0, 16, 16, 1, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0])
+    s.feed([3u8, 0, 0, 0, 0, 0, 0, 2, 0, 1])
+    assert s.show([255u8, 0, 0, 0, 0, 255, 255, 0])
+    assert s.out.view_of() == [0u8, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0xf8, 0, 7, 0xff]
+}
+
+test "the password" {
+    let good: Pair = Pair.new(8, 8, b"secret", Options {})
+    good.c.credentials([], b"secret")
+    good.talk()
+    assert good.c.phase == Phase.Ready
+    assert good.s.heard[0].word == Word.Joined
+    let bad: Pair = Pair.new(8, 8, b"secret", Options {})
+    bad.c.credentials([], b"Secret")
+    bad.talk()
+    assert bad.s.turn == Turn.Closed
+    assert bad.s.heard[0].word == Word.Denied
+    assert bad.c.events[0].kind == Kind.Refused
+    assert bad.c.events[0].text.view_of() == b"The password is wrong"
+    // Nobody gets past it by asking for no password.
+    let s: Server = Server.new(8, 8, [], b"secret", SALT)
+    s.feed(b"RFB 003.008\n\x01\x01")
+    assert s.turn == Turn.Closed
+    let old: Server = Server.new(8, 8, [], b"secret", SALT)
+    old.out.clear()
+    old.feed(b"RFB 003.003\n")
+    assert old.turn == Turn.Answer
+    assert old.out.view_of()[0..4] == [0u8, 0, 0, 2]
+}
+
+test "keys, pointer and clipboard arrive" {
+    let p: Pair = Pair.new(50, 40, [], Options {})
+    p.talk()
+    p.s.heard.clear()
+    p.c.events.clear()
+    p.c.key(0x41, 30, true)
+    p.c.key(0xff0d, 0, false)
+    p.c.pointer(7, 90, 5)
+    p.c.set_clipboard(std.bytes.of_str("fünf €\nzwei"))
+    p.talk()
+    assert p.s.heard.len() == 4
+    assert p.s.heard[0].word == Word.Key && p.s.heard[0].a == 0x41 && p.s.heard[0].b == 1 && p.s.heard[0].c == 30
+    assert p.s.heard[1].a == 0xff0d && p.s.heard[1].b == 0
+    assert p.s.heard[2].word == Word.Pointer && p.s.heard[2].a == 7 && p.s.heard[2].b == 39 && p.s.heard[2].c == 5
+    assert p.s.heard[3].text == std.bytes.of_str("fünf €\nzwei")
+    p.s.set_clipboard(std.bytes.of_str("zurück €"))
+    p.s.bell()
+    p.talk()
+    let text: bool = false
+    let bell: bool = false
+    for e in p.c.events {
+        if e.kind == Kind.Clipboard { text = e.text == std.bytes.of_str("zurück €") }
+        if e.kind == Kind.Bell { bell = true }
+    }
+    assert text && bell
+}
+
+test "another size, a pointer image and a name" {
+    let p: Pair = Pair.new(50, 40, [], Options {})
+    p.talk()
+    p.c.events.clear()
+    p.s.set_cursor(1, 2, 0, 1, [200u8, 100, 50, 255, 200, 100, 50, 0])
+    p.s.rename(b"other")
+    p.talk()
+    assert p.s.draws_cursor()
+    let seen: u64 = 0
+    for e in p.c.events {
+        if e.kind == Kind.Cursor {
+            seen += 1
+            assert e.a == 1 && e.b == 2 && e.d == 1
+            assert e.text[0] == 200 && e.text[3] == 255 && e.text[7] == 0
+        }
+        if e.kind == Kind.Name { seen += 1; assert e.text.view_of() == b"other" }
+    }
+    assert seen == 2
+    p.s.resize(70, 30)
+    p.there = Vec.zeroed_u8(70 * 30 * 4)
+    draw(mut p.there, 70, 30, 8)
+    p.talk()
+    assert p.c.width == 70 && p.c.height == 30
+    assert p.same()
+}
+
+test "one byte at a time, and nonsense" {
+    let s: Server = Server.new(8, 8, [], [], SALT)
+    for b in b"RFB 003.008\n\x01\x01\x04\x01\0\0\0\0\0A" { s.feed([b]) }
+    assert s.heard.len() == 2
+    s.feed([99u8])
+    assert s.turn == Turn.Closed
+    assert s.heard[2].word == Word.Failed
+    // A format without colours to divide by.
+    let t: Server = Server.new(8, 8, [], [], SALT)
+    t.feed(b"RFB 003.008\n\x01\x01")
+    t.feed([0u8; 20])
+    assert t.turn == Turn.Closed
+}
+
+test "random bytes never trap the server" (seed: u64) {
+    let x: u64 = seed * 7919 + 12345
+    let fb: Vec<u8> = Vec.zeroed_u8(40 * 30 * 4)
+    for _ in 0..400 {
+        let s: Server = Server.new(40, 30, [], [], SALT)
+        s.feed(b"RFB 003.008\n\x01\x01")
+        for kind in [0u8, 2, 3, 4, 5, 6, 255, 0, 3] {
+            let junk: Vec<u8> = [kind]
+            for _ in 0..40 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                junk.push((x >> 40).to_u8())
+            }
+            // A format that could be one, and a text that ends.
+            if kind == 0 { junk[4] = [8u8, 16, 32][x % 3] }
+            if kind == 2 || kind == 6 { for i in 1u64..8u64 { junk[i] = if i == 3 || i == 7 { 9 } else { 0 } } }
+            s.feed(junk)
+            fb[x % 4800] = (x >> 8).to_u8()
+            let _ = s.show(fb)
+            assert s.out.len() < 1000000
+            s.out.clear()
+        }
+    }
+}

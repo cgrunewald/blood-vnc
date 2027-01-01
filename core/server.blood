@@ -1,0 +1,727 @@
+/// The server side of an RFB connection, without I/O: one `Server` for each client. Give it what the client sent
+/// (`feed`), send what is in `out`, and read `heard`. The caller owns the screen, `width * height * 4` bytes of RGBA,
+/// and calls `show` when it may have changed: the server finds out where, and sends that once the client has asked.
+namespace bv
+
+@derive(Copy, Eq, Show)
+pub enum Turn { Version, Choice, Answer, Init, Ready, Closed }
+
+@derive(Copy, Eq, Show)
+pub enum Word {
+    /// The handshake is over. `a`: 1 if others may stay connected.
+    Joined
+    /// `a` is the keysym, `b` 1 for down, `c` the XT scan code or 0.
+    Key
+    /// The pointer is at `a`, `b`; `c` has the buttons, from bit 0: left, middle, right, wheel up, down, left, right.
+    Pointer
+    /// The client's clipboard, as UTF-8.
+    Clipboard
+    /// The password was wrong.
+    Denied
+    /// The stream made no sense or used something unsupported.
+    Failed
+}
+
+pub struct Heard { pub word: Word, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0, pub text: Vec<u8> = [] }
+
+/// How the client wants its pixels.
+@derive(Copy, Eq)
+pub struct Format { bytes: u64, big: bool, max: [u32; 3], shift: [u32; 3], tight3: bool }
+
+/// Red lowest, 32 bits, little-endian: as the screen has them.
+const PLAIN: Format = Format { bytes: 4, big: false, max: [255, 255, 255], shift: [0, 8, 16], tight3: true }
+
+const TILE: u64 = 16
+/// Pixels in one rectangle, and its width, which Tight limits.
+const RECT_AREA: u64 = 65536
+const RECT_WIDTH: u64 = 2048
+const MAX_AREAS: u64 = 1024
+/// Slots for looking up colours: a power of two, and four for each colour that a palette may have.
+const SLOTS: u64 = 1024
+
+/// The colours of a rectangle, as long as there are at most 256.
+pub struct Colours { list: Vec<u32>, slots: Vec<u32> }
+
+fn Colours.new() -> Colours { Colours { list: [], slots: Vec.filled<u32>(SLOTS, 0) } }
+
+/// The slot of a colour, or the free one where it belongs. Slots hold the index plus 1.
+@inline
+@overflow(wrap)
+fn Colours.slot(c: Colours, px: u32) -> u64 {
+    let i: u64 = ((px * 0x9e3779b1) >> 22).to_u64()
+    while c.slots[i] != 0 && c.list[c.slots[i].to_u64() - 1] != px { i = (i + 1) & (SLOTS - 1) }
+    i
+}
+
+/// Collects the colours of a rectangle. False if there are more than `most`.
+fn Colours.read(mut c: Colours, fb: [u8], stride: u64, r: Rect, most: u64) -> bool {
+    for i in 0..SLOTS { c.slots[i] = 0 }
+    c.list.clear()
+    let last: u32 = 0
+    for y in r.y..r.y + r.h {
+        let at: u64 = y * stride + r.x * 4
+        for x in 0..r.w {
+            let px: u32 = std.bytes.load_u32_le(fb, at + x * 4) | OPAQUE
+            if px == last { continue }
+            last = px
+            let i: u64 = c.slot(px)
+            if c.slots[i] != 0 { continue }
+            if c.list.len() == most { return false }
+            c.list.push(px)
+            c.slots[i] = c.list.len().to_u32()
+        }
+    }
+    true
+}
+
+@inline
+fn Colours.index(c: Colours, px: u32) -> u32 { c.slots[c.slot(px)] - 1 }
+
+pub struct Server {
+    pub turn: Turn
+    pub width: u64
+    pub height: u64
+    /// Bytes to send. Take them and clear it.
+    pub out: Vec<u8>
+    pub heard: Vec<Heard>
+    name: Vec<u8>
+    password: Vec<u8>
+    challenge: [u8; 16]
+    minor: u32
+    inbox: Vec<u8>
+    format: Format
+    /// What the client can read.
+    tight: bool
+    hextile: bool
+    sizes: i32
+    cursors: i32
+    names: bool
+    clips: bool
+    level: u8
+    /// The client waits for an update, and this area whether it changed or not.
+    asked: bool
+    stale: Rect
+    /// The screen as the client has it.
+    last: Vec<u8>
+    resized: bool
+    renamed: bool
+    keycodes: bool
+    tell_keycodes: bool
+    /// A pointer image to send: its size, its hot spot and its RGBA pixels.
+    cursor: Rect
+    cursor_px: Vec<u8>
+    cursor_set: bool
+    cursor_new: bool
+    clip_text: Vec<u8>
+    clip: Inflate
+    colours: Colours
+    raw: Vec<u8>
+    packed: Vec<u8>
+}
+
+const NOTHING: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+/// An empty password lets everyone in. `challenge` must be 16 bytes that nobody can guess, new for each client.
+pub fn Server.new(width: u64, height: u64, name: [u8], password: [u8], challenge: [u8; 16]) -> Server {
+    let s: Server = Server {
+        turn: .Version, width, height, out: [], heard: [], name: name.to_vec(), password: password.to_vec(), challenge
+        minor: 8, inbox: [], format: PLAIN, tight: false, hextile: false, sizes: 0, cursors: 0, names: false, clips: false, level: 2
+        asked: false, stale: NOTHING, last: [], resized: false, renamed: false, keycodes: false, tell_keycodes: false
+        cursor: NOTHING, cursor_px: [], cursor_set: false, cursor_new: false, clip_text: [], clip: Inflate.new()
+        colours: Colours.new(), raw: [], packed: []
+    }
+    s.out.push_str("RFB 003.008\n")
+    s
+}
+
+fn Server.tell(mut s: Server, move h: Heard) { s.heard.push(move h) }
+
+fn Server.fault(mut s: Server, why: str) {
+    s.tell(Heard { word: .Failed, text: std.bytes.of_str(why) })
+    s.turn = .Closed
+}
+
+/// Takes bytes from the client, handles all messages that are complete, and keeps the rest.
+pub fn Server.feed(mut s: Server, data: [u8]) {
+    if s.turn == Turn.Closed { return }
+    s.inbox.push_bytes(data)
+    let all: Vec<u8> = std.mem.take(mut s.inbox)
+    let at: u64 = 0
+    while s.turn != Turn.Closed {
+        let next: u64 = try { s.step(all, at)? } catch { e => {
+            s.fault("$e")
+            all.len()
+        } }
+        if next == SHORT { break }
+        at = next
+    }
+    all.consume(at)
+    s.inbox = move all
+}
+
+fn Server.step(mut s: Server, d: [u8], at: u64) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    match s.turn {
+        .Version => {
+            if have < 12 { return SHORT }
+            if d[at..at + 4] != b"RFB " { fail Fault.Corrupt }
+            let minor: u8 = d[at + 10]
+            s.minor = if minor >= '8' { 8 } else if minor == '7' { 7 } else { 3 }
+            let kind: u8 = if s.password.len() == 0 { 1 } else { 2 }
+            if s.minor == 3 {
+                // The server chooses.
+                s.out.push_u32_be(kind.to_u32())
+                s.secure(kind)
+            } else {
+                s.out.push_byte(1)
+                s.out.push_byte(kind)
+                s.turn = .Choice
+            }
+            at + 12
+        }
+        .Choice => {
+            if have < 1 { return SHORT }
+            let kind: u8 = if s.password.len() == 0 { 1 } else { 2 }
+            if d[at] != kind { fail Fault.Unsupported }
+            s.secure(kind)
+            at + 1
+        }
+        .Answer => {
+            if have < 16 { return SHORT }
+            let want: [u8; 16] = vnc_response(s.password, s.challenge)
+            // Every byte is looked at, so that the time taken says nothing.
+            let wrong: u8 = 0
+            for i in 0u64..16u64 { wrong = wrong | (want[i] ^ d[at + i]) }
+            if wrong == 0 {
+                s.out.push_u32_be(0)
+                s.turn = .Init
+            } else {
+                s.out.push_u32_be(1)
+                if s.minor == 8 {
+                    s.out.push_u32_be(21)
+                    s.out.push_str("The password is wrong")
+                }
+                s.tell(Heard { word: .Denied })
+                s.turn = .Closed
+            }
+            at + 16
+        }
+        .Init => {
+            if have < 1 { return SHORT }
+            s.out.push_u16_be(s.width.to_u16())
+            s.out.push_u16_be(s.height.to_u16())
+            s.out.push_bytes([32u8, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0])
+            s.out.push_u32_be(s.name.len().to_u32())
+            s.out.push_bytes(s.name)
+            s.turn = .Ready
+            s.tell(Heard { word: .Joined, a: if d[at] == 0 { 0 } else { 1 } })
+            at + 1
+        }
+        .Ready => s.request(d, at)?
+        .Closed => SHORT
+    }
+}
+
+fn Server.secure(mut s: Server, kind: u8) {
+    if kind == 2 {
+        s.out.push_bytes(s.challenge)
+        s.turn = .Answer
+        return
+    }
+    // Only 3.8 confirms that there is no password.
+    if s.minor == 8 { s.out.push_u32_be(0) }
+    s.turn = .Init
+}
+
+// ── Messages from the client ──────────────────────────────────────────────────────────────────
+
+fn Server.request(mut s: Server, d: [u8], at: u64) -> u64 fails { Fault } {
+    let have: u64 = d.len() - at
+    if have < 1 { return SHORT }
+    match d[at] {
+        0 => {
+            if have < 20 { return SHORT }
+            s.format = format_of(d[at + 4..at + 20])?
+            at + 20
+        }
+        2 => {
+            if have < 4 { return SHORT }
+            let n: u64 = be16(d, at + 2)
+            if have < 4 + n * 4 { return SHORT }
+            s.understand(d[at + 4..at + 4 + n * 4])
+            at + 4 + n * 4
+        }
+        3 => {
+            if have < 10 { return SHORT }
+            s.asked = true
+            if d[at + 1] == 0 {
+                let r: Rect = Rect { x: be16(d, at + 2), y: be16(d, at + 4), w: be16(d, at + 6), h: be16(d, at + 8) }
+                if r.w > 0 && r.h > 0 { s.stale = if s.stale.w == 0 { r } else { r.cover(s.stale) } }
+            }
+            at + 10
+        }
+        4 => {
+            if have < 8 { return SHORT }
+            s.tell(Heard { word: .Key, a: be32(d, at + 4).to_u32(), b: if d[at + 1] == 0 { 0 } else { 1 } })
+            at + 8
+        }
+        5 => {
+            if have < 6 { return SHORT }
+            s.tell(Heard { word: .Pointer, a: be16(d, at + 2).to_u32(), b: be16(d, at + 4).to_u32(), c: d[at + 1].to_u32() })
+            at + 6
+        }
+        6 => {
+            if have < 8 { return SHORT }
+            let n: u64 = be32(d, at + 4)
+            if n < 0x80000000 {
+                if n > MAX_TEXT { fail Fault.TooBig }
+                if have < 8 + n { return SHORT }
+                let t: Vec<u8> = []
+                for c in d[at + 8..at + 8 + n] { let _ = t.push_scalar(c.to_u32()) }
+                s.tell(Heard { word: .Clipboard, text: move t })
+                return at + 8 + n
+            }
+            let m: u64 = 0x100000000 - n
+            if m < 4 { fail Fault.Corrupt }
+            if m > MAX_TEXT { fail Fault.TooBig }
+            if have < 8 + m { return SHORT }
+            s.clipboard_message(be32(d, at + 8).to_u32(), d[at + 12..at + 8 + m])?
+            at + 8 + m
+        }
+        255 => {
+            if have < 2 { return SHORT }
+            if d[at + 1] != 0 { fail Fault.Unsupported }
+            if have < 12 { return SHORT }
+            s.tell(Heard { word: .Key, a: be32(d, at + 4).to_u32(), b: if be16(d, at + 2) == 0 { 0 } else { 1 }, c: be32(d, at + 8).to_u32() })
+            at + 12
+        }
+        _ => { fail Fault.Unsupported }
+    }
+}
+
+fn format_of(d: [u8]) -> Format fails { Fault } {
+    let bits: u64 = d[0].to_u64()
+    if bits != 8 && bits != 16 && bits != 32 { fail Fault.Unsupported }
+    // Colour maps are from another time.
+    if d[3] == 0 { fail Fault.Unsupported }
+    let f: Format = Format { bytes: bits / 8, big: d[2] != 0, max: [0u32; 3], shift: [0u32; 3], tight3: false }
+    for i in 0u64..3u64 {
+        f.max[i] = be16(d, 4 + i * 2).to_u32()
+        f.shift[i] = d[10 + i].to_u32()
+        if f.max[i] == 0 || f.shift[i].to_u64() >= bits { fail Fault.Corrupt }
+    }
+    f.tight3 = bits == 32 && d[1] == 24 && f.max == [255u32, 255, 255]
+    f
+}
+
+fn Server.understand(mut s: Server, d: [u8]) {
+    s.tight = false
+    s.hextile = false
+    s.sizes = 0
+    s.cursors = 0
+    s.names = false
+    let first: i32 = 0
+    for i in 0..d.len() / 4 {
+        let e: i32 = std.bytes.load_i32_be(d, i * 4)
+        // Tight and Hextile: the one that the client names first.
+        if (e == ENC_TIGHT || e == ENC_HEXTILE) && first == 0 { first = e }
+        if e == PSEUDO_SIZE || (e == PSEUDO_LAYOUT && s.sizes == 0) { s.sizes = e }
+        if e == PSEUDO_ALPHA_CURSOR || (e == PSEUDO_CURSOR && s.cursors == 0) { s.cursors = e }
+        if e == PSEUDO_NAME { s.names = true }
+        if e >= -256 && e <= -247 { s.level = std.num.clamp(e + 256, 1, 9).to_u8() }
+        if e == PSEUDO_KEYCODES && !s.keycodes { s.keycodes = true; s.tell_keycodes = true }
+        if e == PSEUDO_CLIPBOARD && !s.clips {
+            s.clips = true
+            s.push_clip(CLIP_CAPS | CLIP_REQUEST | CLIP_PEEK | CLIP_NOTIFY | CLIP_PROVIDE | CLIP_TEXT, [0u8, 0, 0, 0])
+        }
+    }
+    s.tight = first == ENC_TIGHT
+    s.hextile = first == ENC_HEXTILE
+    s.cursor_new = s.cursors != 0 && s.cursor_set
+}
+
+fn Server.push_clip(mut s: Server, flags: u32, body: [u8]) {
+    s.out.push_byte(3)
+    s.out.push_u24_be(0)
+    s.out.push_u32_be((0 - (4 + body.len().to_i64())).to_u32())
+    s.out.push_u32_be(flags)
+    s.out.push_bytes(body)
+}
+
+fn Server.clipboard_message(mut s: Server, flags: u32, body: [u8]) fails { Fault } {
+    // What the client can do is no news: every one that says so can do all of it.
+    if (flags & CLIP_CAPS) != 0 { return }
+    if (flags & CLIP_NOTIFY) != 0 {
+        if (flags & CLIP_TEXT) != 0 { s.push_clip(CLIP_REQUEST | CLIP_TEXT, []) }
+    } else if (flags & CLIP_PEEK) != 0 {
+        s.push_clip(CLIP_NOTIFY | (if s.clip_text.len() > 0 { CLIP_TEXT } else { 0u32 }), [])
+    } else if (flags & CLIP_REQUEST) != 0 {
+        if (flags & CLIP_TEXT) != 0 { s.push_clip(CLIP_PROVIDE | CLIP_TEXT, clip_packed(s.clip_text)) }
+    } else if (flags & CLIP_PROVIDE) != 0 && (flags & CLIP_TEXT) != 0 {
+        let t: Vec<u8> = clip_text(mut s.clip, body)?
+        s.tell(Heard { word: .Clipboard, text: move t })
+    }
+}
+
+/// Offers UTF-8 text to the client's clipboard.
+pub fn Server.set_clipboard(mut s: Server, text: [u8]) {
+    if s.turn != Turn.Ready { return }
+    if s.clips {
+        s.clip_text = text.to_vec()
+        s.push_clip(CLIP_NOTIFY | CLIP_TEXT, [])
+        return
+    }
+    let t: Vec<u8> = latin1(text)
+    s.out.push_byte(3)
+    s.out.push_u24_be(0)
+    s.out.push_u32_be(t.len().to_u32())
+    s.out.push_bytes(t)
+}
+
+pub fn Server.bell(mut s: Server) { if s.turn == Turn.Ready { s.out.push_byte(2) } }
+
+pub fn Server.rename(mut s: Server, name: [u8]) {
+    s.name = name.to_vec()
+    s.renamed = s.turn == Turn.Ready
+}
+
+/// The screen has another size from the next `show` on. A client that can't follow is sent away.
+pub fn Server.resize(mut s: Server, width: u64, height: u64) {
+    if width == s.width && height == s.height { return }
+    s.width = width
+    s.height = height
+    s.last.clear()
+    if s.turn != Turn.Ready { return }
+    if s.sizes == 0 { s.fault("the screen has another size, which this client can't follow") } else { s.resized = true }
+}
+
+/// The pointer's image, `w` x `h` pixels of RGBA with its hot spot at `x`, `y`. An empty one hides it.
+/// Draw the pointer into the screen for a client that can't do that itself: see `draws_cursor`.
+pub fn Server.set_cursor(mut s: Server, w: u64, h: u64, x: u64, y: u64, px: [u8]) {
+    if px.len() != w * h * 4 { return }
+    s.cursor = Rect { x, y, w, h }
+    s.cursor_px = px.to_vec()
+    s.cursor_set = true
+    s.cursor_new = s.cursors != 0
+}
+
+pub fn Server.draws_cursor(s: Server) -> bool { s.cursors != 0 }
+
+/// Whether the client waits for an update, so that `show` could send one.
+pub fn Server.waiting(s: Server) -> bool { s.turn == Turn.Ready && s.asked }
+
+// ── The screen ────────────────────────────────────────────────────────────────────────────────
+
+/// Sends what has changed on the screen, if the client has asked. Returns whether it did. Before calling it, wait
+/// until what it sent the last time has gone out: a slow client then gets fewer updates, not older ones.
+pub fn Server.show(mut s: Server, fb: [u8]) -> bool {
+    if !s.waiting() || fb.len() != s.width * s.height * 4 { return false }
+    let head: u64 = s.out.len()
+    let n: u64 = 0
+    if s.resized {
+        // By itself: what follows belongs to a screen of the new size, for which the client asks.
+        s.update_head(1)
+        if s.sizes == PSEUDO_SIZE { s.rect_head(Rect { x: 0, y: 0, w: s.width, h: s.height }, PSEUDO_SIZE) } else {
+            s.rect_head(Rect { x: 0, y: 0, w: s.width, h: s.height }, PSEUDO_LAYOUT)
+            s.out.push_u32_be(0x1000000)
+            s.out.push_u32_be(0)
+            s.out.push_u32_be(0)
+            s.out.push_u16_be(s.width.to_u16())
+            s.out.push_u16_be(s.height.to_u16())
+            s.out.push_u32_be(0)
+        }
+        s.resized = false
+        s.asked = false
+        s.stale = NOTHING
+        return true
+    }
+    s.update_head(0)
+    if s.tell_keycodes {
+        s.rect_head(NOTHING, PSEUDO_KEYCODES)
+        s.tell_keycodes = false
+        n += 1
+    }
+    if s.renamed && s.names {
+        s.rect_head(NOTHING, PSEUDO_NAME)
+        s.out.push_u32_be(s.name.len().to_u32())
+        s.out.push_bytes(s.name)
+        n += 1
+    }
+    s.renamed = false
+    if s.cursor_new {
+        s.push_cursor()
+        s.cursor_new = false
+        n += 1
+    }
+    for r in s.changes(fb) {
+        n += s.encode(fb, r)
+    }
+    if n == 0 {
+        s.out.truncate(head)
+        return false
+    }
+    s.out.put_u16_be(head + 2, n.to_u16())
+    s.asked = false
+    s.stale = NOTHING
+    true
+}
+
+fn Server.update_head(mut s: Server, n: u16) {
+    s.out.push_u16_be(0)
+    s.out.push_u16_be(n)
+}
+
+fn Server.rect_head(mut s: Server, r: Rect, encoding: i32) {
+    s.out.push_u16_be(r.x.to_u16())
+    s.out.push_u16_be(r.y.to_u16())
+    s.out.push_u16_be(r.w.to_u16())
+    s.out.push_u16_be(r.h.to_u16())
+    s.out.push_u32_be(encoding.to_u32())
+}
+
+/// The areas that the client must get, and takes them over into `last`. They are made of tiles: those that touch in
+/// a row are one area, and so are equal ones below each other.
+fn Server.changes(mut s: Server, fb: [u8]) -> Vec<Rect> {
+    let stride: u64 = s.width * 4
+    let known: bool = s.last.len() == fb.len()
+    let found: Vec<Rect> = []
+    let y: u64 = 0
+    while y < s.height {
+        let h: u64 = std.num.min(TILE, s.height - y)
+        // Most rows of tiles are as they were.
+        let a: u64 = y * stride
+        let same: bool = known && s.last.view_of()[a..a + h * stride] == fb[a..a + h * stride]
+        let asked: bool = s.stale.w > 0 && y < s.stale.y + s.stale.h && y + h > s.stale.y
+        if !same || asked {
+            let from: u64 = SHORT
+            let x: u64 = 0
+            while x <= s.width {
+                let w: u64 = std.num.min(TILE, s.width - x)
+                let dirty: bool = w > 0 && (!known || (asked && x < s.stale.x + s.stale.w && x + w > s.stale.x) || (!same && differs(s.last, fb, stride, Rect { x, y, w, h })))
+                if dirty && from == SHORT { from = x }
+                if !dirty && from != SHORT {
+                    join(mut found, Rect { x: from, y, w: x - from, h })
+                    from = SHORT
+                }
+                if w == 0 || x + w >= s.width {
+                    if from != SHORT { join(mut found, Rect { x: from, y, w: s.width - from, h }) }
+                    break
+                }
+                x += TILE
+            }
+        }
+        y += TILE
+    }
+    // So many small ones cost more than what lies between them.
+    if found.len() > MAX_AREAS {
+        let all: Rect = found[0]
+        for r in found { all = all.cover(r) }
+        found.clear()
+        found.push(all)
+    }
+    if known {
+        for r in found {
+            for k in r.y..r.y + r.h {
+                let at: u64 = k * stride + r.x * 4
+                let _ = std.slice.copy_bytes(mut s.last.slice_mut(at, at + r.w * 4), fb[at..at + r.w * 4])
+            }
+        }
+    } else { s.last = fb.to_vec() }
+    move found
+}
+
+/// Adds an area, or makes one longer that ends where this begins. It looks at the latest ones only.
+fn join(mut found: Vec<Rect>, r: Rect) {
+    let n: u64 = found.len()
+    for k in 1..std.num.min(n, 64) + 1 {
+        let p: Rect = found[n - k]
+        if p.x == r.x && p.w == r.w && p.y + p.h == r.y {
+            found[n - k].h = p.h + r.h
+            return
+        }
+    }
+    found.push(r)
+}
+
+fn differs(a: [u8], b: [u8], stride: u64, r: Rect) -> bool {
+    for y in r.y..r.y + r.h {
+        let at: u64 = y * stride + r.x * 4
+        if a[at..at + r.w * 4] != b[at..at + r.w * 4] { return true }
+    }
+    false
+}
+
+// ── Encoders ──────────────────────────────────────────────────────────────────────────────────
+
+/// Sends one area, in pieces that every client can take. Returns how many.
+fn Server.encode(mut s: Server, fb: [u8], all: Rect) -> u64 {
+    let n: u64 = 0
+    let y: u64 = 0
+    while y < all.h {
+        // Hextile's tiles begin at the piece's corner, so pieces are whole tiles high.
+        let w: u64 = std.num.min(all.w, RECT_WIDTH)
+        let h: u64 = std.num.min(all.h - y, std.num.max(RECT_AREA / w / TILE, 1) * TILE)
+        let x: u64 = 0
+        while x < all.w {
+            let r: Rect = Rect { x: all.x + x, y: all.y + y, w: std.num.min(all.w - x, RECT_WIDTH), h }
+            if s.tight { s.tight_out(fb, r) } else if s.hextile { s.hextile_out(fb, r) } else { s.raw_out(fb, r) }
+            x += RECT_WIDTH
+            n += 1
+        }
+        y += h
+    }
+    n
+}
+
+/// Writes a pixel as the client wants it.
+@inline
+fn put_pixel(f: Format, mut out: Vec<u8>, px: u32) {
+    if f == PLAIN { out.push_u32_le(px & 0xffffff); return }
+    let v: u32 = 0
+    for i in 0u64..3u64 {
+        let c: u32 = (px >> (i * 8).to_u32()) & 255
+        v = v | (((c * f.max[i] + 127) / 255) << f.shift[i])
+    }
+    for i in 0..f.bytes {
+        let k: u64 = if f.big { f.bytes - 1 - i } else { i }
+        out.push(((v >> (k * 8).to_u32()) & 255).to_u8())
+    }
+}
+
+/// A pixel in Tight, which leaves out the byte that says nothing.
+@inline
+fn put_tight(f: Format, mut out: Vec<u8>, px: u32) {
+    if f.tight3 { out.push_u24_le(px & 0xffffff) } else { put_pixel(f, mut out, px) }
+}
+
+fn Server.raw_out(mut s: Server, fb: [u8], r: Rect) {
+    s.rect_head(r, ENC_RAW)
+    for y in r.y..r.y + r.h {
+        let at: u64 = (y * s.width + r.x) * 4
+        if s.format == PLAIN { s.out.push_bytes(fb[at..at + r.w * 4]) } else {
+            for x in 0..r.w { put_pixel(s.format, mut s.out, std.bytes.load_u32_le(fb, at + x * 4)) }
+        }
+    }
+}
+
+/// Every tile says its own background. The rest are runs of other colours along its rows, or all of its pixels when
+/// that is shorter.
+fn Server.hextile_out(mut s: Server, fb: [u8], r: Rect) {
+    s.rect_head(r, ENC_HEXTILE)
+    let stride: u64 = s.width * 4
+    let cols: u64 = (r.w + TILE - 1) / TILE
+    for i in 0..cols * ((r.h + TILE - 1) / TILE) {
+        let t: Rect = tile_of(r, TILE, cols, i)
+        let back: u32 = std.bytes.load_u32_le(fb, t.y * stride + t.x * 4) & 0xffffff
+        let head: u64 = s.out.len()
+        s.out.push(HT_BACK)
+        put_pixel(s.format, mut s.out, back)
+        let runs: u64 = 0
+        let most: u64 = t.w * t.h * s.format.bytes / (s.format.bytes + 2)
+        for y in 0..t.h {
+            let at: u64 = (t.y + y) * stride + t.x * 4
+            let x: u64 = 0
+            while x < t.w && runs <= most {
+                let px: u32 = std.bytes.load_u32_le(fb, at + x * 4) & 0xffffff
+                let n: u64 = 1
+                while x + n < t.w && (std.bytes.load_u32_le(fb, at + (x + n) * 4) & 0xffffff) == px { n += 1 }
+                if px != back {
+                    if runs == 0 { s.out.push(0) }
+                    runs += 1
+                    put_pixel(s.format, mut s.out, px)
+                    s.out.push((x << 4 | y).to_u8())
+                    s.out.push(((n - 1) << 4).to_u8())
+                }
+                x += n
+            }
+        }
+        if runs > most || runs > 255 {
+            s.out.truncate(head)
+            s.out.push(HT_RAW)
+            for y in 0..t.h { for x in 0..t.w { put_pixel(s.format, mut s.out, std.bytes.load_u32_le(fb, (t.y + y) * stride + (t.x + x) * 4)) } }
+        } else if runs > 0 {
+            s.out[head] = HT_BACK | HT_ANY | HT_COLOURED
+            s.out[head + 1 + s.format.bytes] = runs.to_u8()
+        }
+    }
+}
+
+/// One colour, a palette, or the pixels. Each rectangle starts its zlib stream anew, so it can be read by itself.
+fn Server.tight_out(mut s: Server, fb: [u8], r: Rect) {
+    s.rect_head(r, ENC_TIGHT)
+    let stride: u64 = s.width * 4
+    let area: u64 = r.w * r.h
+    let few: bool = s.colours.read(fb, stride, r, std.num.min(256, std.num.max(area / 4, 2)))
+    let n: u64 = s.colours.list.len()
+    if few && n == 1 {
+        s.out.push(0x80)
+        put_tight(s.format, mut s.out, s.colours.list[0])
+        return
+    }
+    s.raw.clear()
+    if few {
+        s.out.push_bytes([0x41u8, 1, (n - 1).to_u8()])
+        for px in s.colours.list { put_tight(s.format, mut s.out, px) }
+        for y in r.y..r.y + r.h {
+            let at: u64 = y * stride + r.x * 4
+            let bits: u32 = 0
+            for x in 0..r.w {
+                let k: u32 = s.colours.index(std.bytes.load_u32_le(fb, at + x * 4) | OPAQUE)
+                if n > 2 { s.raw.push(k.to_u8()); continue }
+                bits = bits | (k << (7 - (x & 7)).to_u32())
+                if (x & 7) == 7 || x + 1 == r.w {
+                    s.raw.push(bits.to_u8())
+                    bits = 0
+                }
+            }
+        }
+    } else {
+        s.out.push(1)
+        for y in r.y..r.y + r.h {
+            let at: u64 = y * stride + r.x * 4
+            for x in 0..r.w { put_tight(s.format, mut s.raw, std.bytes.load_u32_le(fb, at + x * 4)) }
+        }
+    }
+    // Too little to be worth it goes as it is.
+    if s.raw.len() < 12 {
+        s.out.push_bytes(s.raw)
+        return
+    }
+    s.packed.clear()
+    let _ = std.compress.deflate.deflate_zlib_level_into(s.raw, s.level, mut s.packed)
+    let size: u64 = s.packed.len()
+    if size < 128 { s.out.push(size.to_u8()) } else {
+        s.out.push((size & 127 | 128).to_u8())
+        if size < 16384 { s.out.push((size >> 7).to_u8()) } else {
+            s.out.push((size >> 7 & 127 | 128).to_u8())
+            s.out.push((size >> 14).to_u8())
+        }
+    }
+    s.out.push_bytes(s.packed)
+}
+
+fn Server.push_cursor(mut s: Server) {
+    let r: Rect = s.cursor
+    s.rect_head(r, s.cursors)
+    if s.cursors == PSEUDO_ALPHA_CURSOR {
+        // Raw, with each colour multiplied by alpha.
+        s.out.push_u32_be(0)
+        for i in 0..r.w * r.h {
+            let a: u32 = s.cursor_px[i * 4 + 3].to_u32()
+            for c in 0u64..3u64 { s.out.push((s.cursor_px[i * 4 + c].to_u32() * a / 255).to_u8()) }
+            s.out.push(a.to_u8())
+        }
+        return
+    }
+    for i in 0..r.w * r.h { put_pixel(s.format, mut s.out, std.bytes.load_u32_le(s.cursor_px, i * 4)) }
+    for y in 0..r.h {
+        let bits: u32 = 0
+        for x in 0..r.w {
+            if s.cursor_px[(y * r.w + x) * 4 + 3] >= 128 { bits = bits | (1u32 << (7 - (x & 7)).to_u32()) }
+            if (x & 7) == 7 || x + 1 == r.w {
+                s.out.push(bits.to_u8())
+                bits = 0
+            }
+        }
+    }
+}

@@ -540,10 +540,7 @@ pub fn Session.set_clipboard(mut s: Session, text: [u8]) {
         s.push_clip(CLIP_NOTIFY | CLIP_TEXT, [])
         return
     }
-    // Latin-1, where anything else becomes a question mark.
-    let t: Vec<u8> = []
-    let u: str = std.text.from_utf8_lossy(text)
-    for c in u.chars() { if c != 13 { t.push_byte(if c < 256 { c.to_u8() } else { '?' }) } }
+    let t: Vec<u8> = latin1(text)
     s.out.push_byte(6)
     s.out.push_u24_be(0)
     s.out.push_u32_be(t.len().to_u32())
@@ -556,6 +553,39 @@ fn Session.push_clip(mut s: Session, flags: u32, body: [u8]) {
     s.out.push_u32_be((0 - (4 + body.len().to_i64())).to_u32())
     s.out.push_u32_be(flags)
     s.out.push_bytes(body)
+}
+
+/// Latin-1, where anything else becomes a question mark.
+fn latin1(text: [u8]) -> Vec<u8> {
+    let t: Vec<u8> = []
+    let u: str = std.text.from_utf8_lossy(text)
+    for c in u.chars() { if c != 13 { t.push_byte(if c < 256 { c.to_u8() } else { '?' }) } }
+    t
+}
+
+/// Text as the extended clipboard sends it.
+fn clip_packed(text: [u8]) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    raw.push_u32_be(0)
+    for c in text {
+        if c == '\n' { raw.push_byte('\r') }
+        if c != '\r' { raw.push_byte(c) }
+    }
+    raw.push_byte(0)
+    raw.put_u32_be(0, (raw.len() - 4).to_u32())
+    std.compress.deflate.deflate_zlib(raw)
+}
+
+fn clip_text(mut z: Inflate, body: [u8]) -> Vec<u8> fails { Fault } {
+    z.reset()
+    let from: u64 = z.feed(body, MAX_TEXT)?
+    let got: [u8] = z.out.view_of()[from..z.at]
+    if got.len() < 4 { fail Fault.Corrupt }
+    let n: u64 = be32(got, 0)
+    if n > got.len() - 4 { fail Fault.Corrupt }
+    let t: Vec<u8> = []
+    for c in got[4..4 + n] { if c != '\r' && c != 0 { t.push_byte(c) } }
+    t
 }
 
 /// Asks for another desktop size. The server may say no. Returns false if it can't do it at all.
@@ -674,26 +704,9 @@ fn Session.clipboard_message(mut s: Session, flags: u32, body: [u8]) fails { Fau
     } else if (flags & CLIP_PEEK) != 0 {
         s.push_clip(CLIP_NOTIFY | (if s.clip_text.len() > 0 { CLIP_TEXT } else { 0u32 }), [])
     } else if (flags & CLIP_REQUEST) != 0 {
-        if (flags & CLIP_TEXT) == 0 { return }
-        let raw: Vec<u8> = []
-        raw.push_u32_be(0)
-        for c in s.clip_text {
-            if c == '\n' { raw.push_byte('\r') }
-            if c != '\r' { raw.push_byte(c) }
-        }
-        raw.push_byte(0)
-        raw.put_u32_be(0, (raw.len() - 4).to_u32())
-        let z: Vec<u8> = std.compress.deflate.deflate_zlib(raw)
-        s.push_clip(CLIP_PROVIDE | CLIP_TEXT, z)
+        if (flags & CLIP_TEXT) != 0 { s.push_clip(CLIP_PROVIDE | CLIP_TEXT, clip_packed(s.clip_text)) }
     } else if (flags & CLIP_PROVIDE) != 0 && (flags & CLIP_TEXT) != 0 {
-        s.clip.reset()
-        let from: u64 = s.clip.feed(body, MAX_TEXT)?
-        let got: [u8] = s.clip.out.view_of()[from..s.clip.at]
-        if got.len() < 4 { fail Fault.Corrupt }
-        let n: u64 = be32(got, 0)
-        if n > got.len() - 4 { fail Fault.Corrupt }
-        let t: Vec<u8> = []
-        for c in got[4..4 + n] { if c != '\r' && c != 0 { t.push_byte(c) } }
+        let t: Vec<u8> = clip_text(mut s.clip, body)?
         s.tell(Event { kind: .Clipboard, text: move t })
     }
 }
