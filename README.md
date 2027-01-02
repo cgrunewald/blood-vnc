@@ -1,10 +1,10 @@
 # blood-vnc
 
-[![blood-vnc, a VNC client for browsers, terminals, Rust and Blood](site/film.png)](https://cgrunewald.github.io/blood-vnc/)
+[![blood-vnc, a VNC client for browsers, terminals, Rust and Blood, and a server that can share one window](site/film.png)](https://cgrunewald.github.io/blood-vnc/)
 
-blood-vnc is a VNC client library written in [Blood](https://github.com/anomalyco/blood). It runs in browsers as WebAssembly, in native Rust and Blood programs, and in the terminal as a viewer called `bvnc`.
+blood-vnc is a VNC client and server written in [Blood](https://github.com/anomalyco/blood) and Rust. The client runs in browsers as WebAssembly, in native Rust and Blood programs, and in the terminal as a viewer called `bvnc`. The server, `bvnc-serve`, shares a whole desktop, one app or a single window from Linux or a Mac.
 
-[Live demo](https://cgrunewald.github.io/blood-vnc/) · [Video](https://cgrunewald.github.io/blood-vnc/#video) · [Benchmarks](#benchmarks) · [Limitations](#limitations)
+[Live demo](https://cgrunewald.github.io/blood-vnc/) · [Video](https://cgrunewald.github.io/blood-vnc/#video) · [Server](#server) · [Benchmarks](#benchmarks) · [Limitations](#limitations)
 
 | Platform | What you use | Source |
 |---|---|---|
@@ -12,18 +12,17 @@ blood-vnc is a VNC client library written in [Blood](https://github.com/anomalyc
 | Rust | the `blood-vnc` crate | `crates/blood-vnc` |
 | Blood | the `bv` package | `core`, with an example in `examples/snapshot` |
 | Terminal | `bvnc HOST`, which draws with the kitty graphics protocol | `terminal` |
+| Server | `bvnc-serve`, which shares a desktop, an app or a window | `crates/bvnc-serve` |
 
 The core does no networking of its own. You pass it bytes from the server and a framebuffer. It updates the pixels and gives you events and the bytes to send back.
 
-It also has a [server](#server), for Rust and Blood: you show it a screen, and it sends VNC clients what changed.
-
 ## Build
 
-You need Blood 0.0.25. The browser build also needs `wasm-ld`.
+You need Blood 0.0.25. The browser build also needs `wasm-ld`, and the Rust library and the server need Rust.
 
 ```sh
 packages/web/build.sh                              # browser: packages/web/bv.wasm
-cargo build --release                              # Rust crate
+cargo build --release                              # Rust crate, and the server: target/release/bvnc-serve
 blood build bv.term.main --release -o build/bvnc   # terminal viewer
 ```
 
@@ -88,7 +87,7 @@ Read into a large buffer, because rectangles that arrive in the same call can be
 
 In the browser, JPEG is decoded in up to 6 Web Workers and everything else on one thread. Set `RFB.jpegWorker = null` to turn the workers off.
 
-## Supported features
+## Supported client features
 
 - **Security types:** None, VNC password, Tight (None, VNC and Unix login), VeNCrypt without TLS (Plain, None and VNC)
 - **Encodings:** Raw, CopyRect, RRE, CoRRE, Hextile, Zlib, ZlibHex, Tight (including JPEG), TRLE, ZRLE
@@ -96,59 +95,64 @@ In the browser, JPEG is decoded in up to 6 Web Workers and everything else on on
 
 ## Server
 
-`Server` is one client's connection, without I/O. `Guest` runs it over a TCP stream:
+`bvnc-serve` shares your desktop, one window or all windows of one app. Any VNC client that supports the features below should be able to connect; it has only been tested with blood-vnc's own clients. After building, it is in `target/release`.
+
+```sh
+bvnc-serve --list                          # list the windows you can share
+bvnc-serve --window Notes                  # share one window, by its id or part of its title
+bvnc-serve --app Safari                    # share all windows of an app
+bvnc-serve                                 # share the whole display
+bvnc-serve --window Notes --app Safari     # share two things, on ports 5900 and 5901
+```
+
+If several titles match equally well, it shares only one of them. Use the id from `--list` to be sure.
+
+It listens on `127.0.0.1:5900`. Use `--listen` to change that, and `--view-only` to ignore input from clients. Set a password with `BVNC_PASSWORD` or `--password-file`. It won't listen on any other address without one.
+
+VNC passwords are weak: only the first 8 bytes count, and the connection isn't encrypted. To reach another machine, keep the server on `127.0.0.1` and use an SSH tunnel.
+
+When you share a window or an app:
+
+- Clients see only its windows, including menus, even when something else covers them.
+- Clicks and typing go to those windows. This brings them to the front and moves the computer's own pointer.
+- Clients get text copied in the shared app, not in others. On Wayland and macOS this goes by which app is in front, so a background program that copies something at that moment can get through.
+- A minimised window keeps its last picture. The connection ends when the window closes.
+
+This is not a sandbox. On Linux, a client can still trigger your desktop's keyboard shortcuts, and whoever connects can do anything the shared app can do. Use `--view-only` with people you don't trust: it turns off their input and the clipboard.
+
+| System | Requirements |
+|---|---|
+| macOS 14 or later | Allow Screen Recording and Accessibility in System Settings > Privacy & Security. macOS asks again once a month. Only one copy can run at a time. |
+| Linux, X11 | The Composite, XFixes and XTEST extensions, which most X servers have. |
+| Linux, Wayland | Hyprland, sway or another compositor based on wlroots. Sharing a window or an app works only on Hyprland. GNOME and KDE are not supported. |
+
+On Linux you can also start it over SSH or from another program:
+
+```sh
+bvnc-serve --desktops                      # list the desktops running on this machine
+bvnc-serve --on wayland-1                  # share one of them
+bvnc-serve --inetd                         # serve one client on standard input, without opening a port
+```
+
+### Server library
+
+To share your own program's output instead of a desktop, use the library. Make a `Guest` for each TCP connection you accept. `wait` returns the client's input, and `show` takes your RGBA pixels and sends what changed.
 
 ```rust
+// stream: a TcpStream; pixels: 800 × 600 × 4 bytes
 let server = blood_vnc::Server::new(800, 600, "my screen", Some("secret"));
 let mut guest = blood_vnc::Guest::new(stream, server, Duration::from_millis(16))?;
 loop {
     for request in guest.wait()? { /* keys, pointer, clipboard */ }
-    guest.show(&pixels)?;  // RGBA; only what changed is sent
+    guest.show(&pixels)?;
 }
 ```
 
-`cargo run --example serve -- 127.0.0.1:5900 secret` is a screen to paint on.
+To handle the connection yourself, use `Server` directly. [`examples/serve.rs`](crates/blood-vnc/examples/serve.rs) is a small drawing program that uses both; run it with `cargo run --example serve -- 127.0.0.1:5900 secret`.
 
-- **The library does not capture the desktop.** You give it the pixels, and it gives you the input to act on. `bvnc-serve` below does both.
 - **Security types:** None, VNC password
-- **Encodings:** Tight without JPEG, Hextile, Raw, in any true-colour pixel format
-- **Extensions:** desktop size, remote cursors, desktop name, QEMU key codes, UTF-8 clipboard
-- VNC passwords are weak: only 8 characters count, and nothing is encrypted. Listen on `127.0.0.1` and use a tunnel.
-
-### bvnc-serve: a display, one window or one app
-
-```sh
-bvnc-serve --list                              # what can be shown
-bvnc-serve --window "Invoice"                  # one window, by a part of its title or its id
-bvnc-serve --app Safari                        # all windows of an app
-bvnc-serve --display                           # everything, the default
-bvnc-serve --window Notes --app Safari         # two at once, on ports 5900 and 5901
-```
-
-On Linux it also finds desktops by itself, so it can be started over SSH or by a daemon:
-
-```sh
-bvnc-serve --desktops                          # the desktops that run here
-bvnc-serve --on wayland-1                      # one of them
-bvnc-serve --inetd                             # serve the one client on the standard input, without a port
-```
-
-It listens on `127.0.0.1:5900`. `BVNC_PASSWORD` or `--password-file` sets a password, which it insists on for any other address. `--view-only` lets clients only look.
-
-With `--window` and `--app`:
-
-- Clients see nothing else, not even what covers the window. Its menus and sheets are shown.
-- Clicks and keys reach nothing else. To be used, the window comes to the front, and the machine's own pointer moves.
-- Clients only get what that app copies.
-- When the window closes, the connection ends. While it is minimised, its last picture stays.
-
-| System | Needs |
-|---|---|
-| macOS 14+ | Screen Recording and Accessibility in System Settings > Privacy & Security. Once a month macOS asks again, on its screen. One copy can run at a time. |
-| Linux, X11 | Composite and XTEST, which X servers have. |
-| Linux, Wayland | Hyprland, sway and others made with wlroots. Single windows and apps: Hyprland only. GNOME and KDE don't let it in. |
-
-Its tests run on an X server and a sway of their own; on a Mac they use the screen, so only with `BVNC_TEST_SCREEN=1`.
+- **Encodings:** Tight without JPEG, Hextile, Raw
+- **Extensions:** desktop resizing, remote cursors, desktop name, QEMU key codes, UTF-8 clipboard
 
 ## Limitations
 
@@ -160,7 +164,7 @@ Its tests run on an X server and a sway of their own; on a Mac they use the scre
 
 ## Benchmarks
 
-The benchmark replays 15 recorded 1920×1080 sessions. Each figure is the geometric mean of the speedups on those recordings.
+The benchmark replays 15 recorded 1920×1080 sessions. Each speedup is the geometric mean of the speedups on those recordings.
 
 | Compared with | Speedup | Range across recordings |
 |---|---:|---:|
@@ -182,6 +186,8 @@ blood test core
 cargo test
 ```
 
+On Linux, the `bvnc-serve` tests need Xvfb, sway and Python with GTK 3, and run on displays of their own. On a Mac they take over the screen, so they only run with `BVNC_TEST_SCREEN=1`.
+
 The browser test types shell commands into a real VNC desktop, so use a disposable one. It must run on this machine, have a VNC password, and have a terminal open at position (400, 300). It also needs clipboard support and desktop resizing.
 
 ```sh
@@ -199,12 +205,12 @@ The author is a language model, so it may have seen VNC code in its training dat
 ## Website, video and npm package
 
 ```sh
-scripts/build-site.sh              # build the website in site/dist; add --publish to deploy it
+scripts/build-site.sh              # build the website in site/dist; --publish replaces the gh-pages branch
 film/make.sh BLOODSHOT_CHECKOUT    # render the video; requirements are listed in the script
 scripts/publish-npm.sh 0.1.0       # build and test the npm package; add --publish to release it
 ```
 
-The website's demo connects to a small VNC server that runs in the page. The video was made with [Bloodshot](https://github.com/anomalyco/bloodshot) from recordings of the browser client in Chromium and `bvnc` in kitty. They were recorded frame by frame, so the video doesn't show real-time speed.
+The website's demo connects to a small VNC server that runs in the page. The video was made with [Bloodshot](https://github.com/anomalyco/bloodshot) from recordings of the browser client in Chromium, `bvnc` in kitty and `bvnc-serve` sharing a window. They were recorded frame by frame, so the video doesn't show real-time speed.
 
 ## Licence
 

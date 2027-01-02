@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>blood-vnc, a VNC client library</title>
-<meta name="description" content="A VNC client library for browsers, terminals, Rust and Blood. Try the live demo.">
+<title>blood-vnc, a VNC client and server</title>
+<meta name="description" content="A VNC client for browsers, terminals, Rust and Blood, and a server that can share one window. Try the live demo.">
 <meta name="theme-color" content="#140f24">
 <meta property="og:title" content="blood-vnc">
-<meta property="og:description" content="A VNC client library for browsers, terminals, Rust and Blood.">
+<meta property="og:description" content="A VNC client for browsers, terminals, Rust and Blood, and a server that can share one window.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cgrunewald.github.io/blood-vnc/">
 <meta property="og:image" content="https://cgrunewald.github.io/blood-vnc/film.png">
@@ -38,6 +38,7 @@ p { max-width: 66ch; margin: 0 0 16px } a { color: var(--pink) }
 .go a { padding: 11px 24px; border-radius: 24px; font-weight: 500; font-size: 18px; text-decoration: none; color: var(--cream); box-shadow: inset 0 0 0 2px var(--dusk) }
 .go a:first-child { color: #2b0f16; background: var(--pink); box-shadow: none } .go a:hover { background: #ffffff1a } .go a:first-child:hover { background: #ffb0c4 }
 :is(a, video):focus-visible { outline: 3px solid var(--cream); outline-offset: 3px }
+.shot { display: block; width: 100%; height: auto; margin-top: 22px; border-radius: 16px }
 video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; margin-top: 22px; border-radius: 16px; background: #140f24; box-shadow: 0 0 0 3px var(--cream) }
 .race { display: grid; grid-template-columns: max-content 1fr; gap: 26px 28px; align-items: center; margin: 26px 0 }
 .big { font-size: clamp(44px, 8vw, 76px); line-height: 1; font-weight: 700; color: var(--coral) }
@@ -55,24 +56,33 @@ footer { margin-top: 72px; font-size: 15px; color: var(--lilac) } footer p { max
 <body>
 <main>
   <h1>blood-vnc</h1>
-  <p class="sub" style="max-width:none">A VNC client for browsers, terminals, Rust and Blood</p>
+  <p class="sub" style="max-width:none">A VNC client for browsers, terminals, Rust and Blood, and a server that can share one window</p>
 
   <div class="win">
     <div class="bar"><i></i><i></i><i></i><span>hemo-pc</span><output id="stats"></output></div>
     <div id="screen"><noscript><p>The demo needs JavaScript.</p></noscript></div>
   </div>
   <p class="under">This is a live VNC session with a small server that runs in the page. Click the desktop, type something and press Enter.</p>
-  <p class="go"><a href="https://github.com/cgrunewald/blood-vnc">View on GitHub</a><a href="#video">Watch the video</a></p>
+  <p class="go"><a href="https://github.com/cgrunewald/blood-vnc">View on GitHub</a><a href="#video">Watch the video</a><a href="#window">Share a window</a></p>
+
+  <h2 id="window">Share one window</h2>
+  <p><code>bvnc-serve</code> runs on Linux and macOS. It shares a single window, all windows of one app, or the whole desktop. Here Inbox covers part of Notes, but the client sees only Notes.</p>
+  <img class="shot" src="window.png" width="1840" height="760" alt="On the left, a desktop where an Inbox window covers half of a Notes window. On the right, the VNC client, which shows the whole Notes window and nothing else." loading="lazy">
+  <div class="win" style="margin-top:24px"><div class="bar"><i></i><i></i><i></i><span>Terminal</span></div><pre>bvnc-serve --list              # list the windows you can share
+bvnc-serve --window Notes      # share one window
+bvnc-serve --app Safari        # share all windows of an app
+bvnc-serve                     # share the whole desktop</pre></div>
+  <p class="small" style="margin-top:22px">Clicks and typing go to what you share, but on Linux a client can still trigger desktop shortcuts. Add <code>--view-only</code> to turn off input. On Wayland, sharing a window or an app works only on Hyprland, and GNOME and KDE are not supported. VNC isn't encrypted, so use an SSH tunnel between machines. See the <a href="https://github.com/cgrunewald/blood-vnc#server">server documentation</a>.</p>
 
   <h2 id="video">Video</h2>
-  <p>A 40-second tour of the browser client, the terminal viewer and the APIs, with sound. It was recorded frame by frame, so it doesn't show real-time speed.</p>
-  <video controls playsinline preload="metadata" poster="film.png" width="1920" height="1080" aria-label="A 40-second tour of blood-vnc, with music">
+  <p>A 48-second tour of the browser client, the terminal viewer, the server and the APIs, with sound. It was recorded frame by frame, so it doesn't show real-time speed.</p>
+  <video controls playsinline preload="metadata" poster="film.png" width="1920" height="1080" aria-label="A 48-second tour of blood-vnc, with music">
     <source src="blood-vnc.mp4" type="video/mp4">
     <a href="blood-vnc.mp4">Download the video</a>
   </video>
 
   <h2>Benchmarks</h2>
-  <p>Time to replay 15 recorded 1920×1080 sessions. Shorter bars are faster. Each speedup is the geometric mean over the recordings.</p>
+  <p>Average time to replay 15 recorded 1920×1080 sessions, relative to the other library. Shorter bars are faster. Each speedup is the geometric mean over the recordings.</p>
   <div class="race">
     <span class="big">2.8×</span><div><b>as fast as noVNC 1.7.0, in Chromium</b><i style="width:35.7%"></i><small>blood-vnc</small><i></i><small>noVNC</small></div>
     <span class="big">1.9×</span><div><b>as fast as TigerVNC 1.16.2, native</b><i style="width:52.6%"></i><small>blood-vnc</small><i></i><small>TigerVNC</small></div>
@@ -90,7 +100,7 @@ const rfb = new RFB(
   'wss://example.org/vnc');
 rfb.scaleViewport = true;</pre></div>
     <div class="win"><div class="bar"><i></i><i></i><i></i><span>Terminal (kitty)</span></div><pre>export VNC_PASSWORD=secret
-build/bvnc 192.168.1.5:1
+build/bvnc 192.168.1.5:5900
 
 # Press Ctrl+] to disconnect.</pre></div>
     <div class="win" style="grid-column:1/-1"><div class="bar"><i></i><i></i><i></i><span>Rust</span></div><pre>use blood_vnc::{Connection, Event, Options};
@@ -104,7 +114,7 @@ loop {
     }
 }</pre></div>
   </div>
-  <p class="small" style="margin-top:22px">The browser API is modelled on noVNC's <code>RFB</code> class but doesn't cover all of it.</p>
+  <p class="small" style="margin-top:22px">The browser API is modelled on noVNC's <code>RFB</code> class but doesn't cover all of it. It connects over WebSocket, so put <a href="https://github.com/novnc/websockify">websockify</a> in front of a TCP server such as <code>bvnc-serve</code>.</p>
 
   <footer>
     <p>blood-vnc is a <a href="https://github.com/cgrunewald/blood-vnc#clean-room-implementation">clean-room implementation</a> based on public specifications and API documentation. MIT licence.</p>

@@ -1,4 +1,5 @@
-// Records the film's pictures: node record.mjs OUT.mp4 TERMINAL_FOLDER   or   node record.mjs --stills FOLDER TERMINAL_FOLDER BEAT,BEAT,...
+// Records the film's pictures: node record.mjs OUT.mp4 RECORDED   or   node record.mjs --stills FOLDER RECORDED BEAT,BEAT,...
+// RECORDED is a folder with `terminal`, from terminal.mjs, and `window`, from window.mjs.
 // Needs PLAYWRIGHT (the folder of playwright-core), FONTS (fredoka-500.ttf, fredoka-700.ttf, ibm-plex-mono-400.ttf), ffmpeg and Chromium.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -9,12 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium } = await import(join(process.env.PLAYWRIGHT ?? 'playwright-core', 'index.mjs'));
 const root = fileURLToPath(new URL('../..', import.meta.url)), args = process.argv.slice(2);
-const stills = args[0] === '--stills' && args.shift(), [out, terminal, beats] = args;
+const stills = args[0] === '--stills' && args.shift(), [out, recorded, beats] = args;
 const types = { '.js': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.png': 'image/png', '.ttf': 'font/ttf' };
 const fonts = { 'fredoka-500.ttf': 'fredoka-500.ttf', 'fredoka-700.ttf': 'fredoka-700.ttf', 'plex.ttf': 'ibm-plex-mono-400.ttf' };
 const web = createServer((q, r) => {
   const path = normalize(new URL(q.url, 'http://x').pathname), font = fonts[path.split('/').pop()];
-  const file = font ? join(process.env.FONTS, font) : path.startsWith('/terminal/') ? join(terminal, path.slice(10)) : join(root, path);
+  const file = font ? join(process.env.FONTS, font) : path.startsWith('/recorded/') ? join(recorded, path.slice(10)) : join(root, path);
   if (!existsSync(file) || !statSync(file).isFile()) { console.error(`asked for ${q.url}`); r.writeHead(404).end(); return; }
   r.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
 });
@@ -28,7 +29,8 @@ async function open() {
   await page.route('**/favicon.ico', (r) => r.fulfill({ status: 204 }));
   await page.goto(`http://127.0.0.1:${web.address().port}/film/shots/index.html`);
   await page.waitForFunction(() => window.ready);
-  await page.evaluate((n) => { window.terminalFrames = n; }, existsSync(terminal) ? readdirSync(terminal).length : 0);
+  const count = (d) => (existsSync(join(recorded, d)) ? readdirSync(join(recorded, d)).length : 0);
+  await page.evaluate((n) => { window.recorded = n; }, { terminal: count('terminal'), window: count('window/client') });
   return page;
 }
 /** Plays one shot and hands `take` each picture. A real mouse and real keys reach blood-vnc. */

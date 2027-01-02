@@ -84,14 +84,24 @@ const SHOTS = {
     } },
   terminal: { from: 24, length: 16, setup() { this.win = document.createElement('div'); this.win.className = 'win'; Object.assign(this.win.style, { left: '30px', top: '66px', width: '620px', height: '428px' });
       this.win.innerHTML = '<div class="bar"><i></i><i></i><i></i><span>kitty</span></div><div class="screen"><img></div>'; stage.append(this.win); },
-    async each() { rise(this.win, 0); const img = this.win.querySelector('img'); img.src = `/terminal/${Math.min(n, window.terminalFrames - 1)}.png`; await img.decode(); } },
-  rust: { from: 40, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.rs', RUST); hemo.step(3); },
+    async each() { rise(this.win, 0); const img = this.win.querySelector('img'); img.src = `/recorded/terminal/${Math.min(n, window.recorded.terminal - 1)}.png`; await img.decode(); } },
+  // Recorded by window.mjs: the whole desktop, and the one window that a client sees. The pointer is where the client's was.
+  server: { from: 40, length: 16, async setup() {
+      const pane = (x, w, h, title) => { const d = document.createElement('div'); d.className = 'win'; Object.assign(d.style, { left: `${x}px`, top: '116px', width: `${w}px`, height: `${h + 28}px` }); d.innerHTML = `<div class="bar"><i></i><i></i><i></i><span>${title}</span></div><div class="screen"><img></div>`; stage.append(d); return d; };
+      const size = await (await fetch('/recorded/window/size.json')).json();
+      this.k = 384 / size.width; this.a = pane(30, 490, 313.6, 'The whole desktop'); this.b = pane(546, 384, size.height * this.k, 'What the VNC client sees'); },
+    async each() {
+      rise(this.a, 0); rise(this.b, 10);
+      await Promise.all([[this.a, 'desk'], [this.b, 'client']].map(([d, f]) => { const img = d.querySelector('img'); img.src = `/recorded/window/${f}/${Math.min(n, window.recorded.window - 1)}.png`; return img.decode(); }));
+      const x = 546 + 300 * this.k, y = 144 + 225 * this.k; pointer([[5.5, 900, 500], [6.9, x, y], [8, x, y], [9.2, x + 90, y + 70]], [7.2]); mouse.toggleAttribute('hidden', n < 5.5 * BEAT);
+    } },
+  rust: { from: 56, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.rs', RUST); hemo.step(3); },
     each() { rise(this.a, 0); her(800, 492, 270, { x: -60, y: 0 }); } },
-  blood: { from: 48, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.blood', BLOOD); hemo.step(4); },
+  blood: { from: 64, length: 8, setup() { this.a = card(44, 126, 600, 364, 'main.blood', BLOOD); hemo.step(4); },
     each() { rise(this.a, 0); her(800, 492, 270, { x: -60, y: 0 }); } },
-  numbers: { from: 56, length: 16, setup() { hemo.step(4); },
+  numbers: { from: 72, length: 16, setup() { hemo.step(4); },
     each() { if ([2, 6, 10].some((b) => n === b * BEAT - 8)) hemo.tap(); her(820, 500, 250, { x: -60, y: 0 }); } },
-  end: { from: 72, length: 8, setup() { hemo.step(3); },
+  end: { from: 88, length: 8, setup() { hemo.step(3); },
     each() { hemo.sing((n + 4) / BEAT, 1); her(480, 300, 270); } },
 };
 window.shots = Object.entries(SHOTS).map(([name, s]) => ({ name, from: s.from, length: s.length }));

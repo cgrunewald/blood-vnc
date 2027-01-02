@@ -1,4 +1,4 @@
-/// The blood-vnc film: what it is, the browser client, the terminal client, the APIs, and the benchmark. 120 beats a minute.
+/// The blood-vnc film: what it is, the browser client, the terminal client, the server, the APIs, and the benchmark. 120 beats a minute.
 /// Stage coordinates: 960 x 540 points. Every shot starts on a beat, and so does its sound.
 namespace bloodshot.blood_vnc
 
@@ -23,11 +23,12 @@ priv const NIGHT: ui.Color = ui.Color.srgb(20u8, 15u8, 36u8, 1.0)
 priv const B_TITLE: u64 = 0
 priv const B_BROWSER: u64 = 8
 priv const B_TERMINAL: u64 = 24
-priv const B_RUST: u64 = 40
-priv const B_BLOOD: u64 = 48
-priv const B_NUMBERS: u64 = 56
-priv const B_END: u64 = 72
-priv const B_STOP: u64 = 80
+priv const B_SERVER: u64 = 40
+priv const B_RUST: u64 = 56
+priv const B_BLOOD: u64 = 64
+priv const B_NUMBERS: u64 = 72
+priv const B_END: u64 = 88
+priv const B_STOP: u64 = 96
 
 priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
 priv fn at(beat: f32) -> f32 { beat * 0.5 }
@@ -130,6 +131,7 @@ priv fn title(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: blood
     word(film, mut v, mut stage, cam, "t_a", "A", what, now)
     word(film, mut v, mut stage, cam, "t2", "VNC client for browsers,", Line { x: 426.0 + film.width("A", what) + 9.0, ..what }, now)
     word(film, mut v, mut stage, cam, "t3", "terminals, Rust and Blood.", Line { x: 426.0, y: 338.0, size: 36.0, ink: PINK, start: at(b + 1.5), stop, face: SOFT }, now)
+    word(film, mut v, mut stage, cam, "t4", "And a server that can share one window.", Line { x: 427.0, y: 398.0, size: 25.0, ink: LILAC, start: at(b + 3.0), stop, face: SOFT }, now)
 }
 
 // ── 2 and 3. Browser and terminal ───────────────────────────────────────────────────────────────────────
@@ -145,7 +147,7 @@ priv fn place(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: blood
     word(film, mut v, mut stage, cam, "p4", p.two, Line { x: p.x + 2.0, y: 322.0, size: 23.0, ink: PINK, start: at(b + 1.5), stop, face: SOFT }, now)
 }
 
-// ── 4 and 5. Code ──────────────────────────────────────────────────────────────────────────────────────
+// ── 4. Server, 5 and 6. Code ──────────────────────────────────────────────────────────────────────────────────────
 priv fn code(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, from: u64, to: u64, name: str, what: str, now: f32) {
     let cam = shot_cam(now, from, to)
     show(film, v, mut stage, cam, now)
@@ -154,7 +156,19 @@ priv fn code(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloods
     word(film, mut v, mut stage, cam, "c2", what, Line { x: 44.0 + film.width(name, title) + 22.0, y: 68.0, size: 25.0, ink: PINK, face: SOFT, ..title }, now)
 }
 
-// ── 6. Numbers ───────────────────────────────────────────────────────────────────────────────────
+priv fn server(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    code(film, mut v, mut stage, B_SERVER, B_RUST, "Server", "Share one window, one app or the whole desktop", now)
+    let cam = shot_cam(now, B_SERVER, B_RUST)
+    let b = B_SERVER.to_f32()
+    // What is going on, one line at a time.
+    let says: [(f32, f32, str); 3] = [(0.8, 4.6, "bvnc-serve --window Notes"), (4.8, 7.2, "Another window covers Notes. The client still sees only Notes."), (7.3, 99.0, "Clicks and keys from the client go to Notes.")]
+    for i in 0..3 {
+        let l = Line { x: 480.0, y: 492.0, size: 22.0, ink: CREAM, start: at(b + says[i].0), stop: at(b + says[i].1), face: SOFT }
+        word(film, mut v, mut stage, cam, "s_$i", says[i].2, film.middle(says[i].2, l), now)
+    }
+}
+
+// ── 7. Numbers ───────────────────────────────────────────────────────────────────────────────────
 priv fn numbers(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
     let cam = shot_cam(now, B_NUMBERS, B_END)
     show(film, v, mut stage, cam, now)
@@ -192,7 +206,7 @@ priv fn numbers(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: blo
     close(mut stage, v)
 }
 
-// ── 7. Where to find it ────────────────────────────────────────────────────────────────────────────
+// ── 8. Where to find it ────────────────────────────────────────────────────────────────────────────
 priv fn ending(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
     let b = B_END.to_f32()
     let out = 1.0 - bloodshot.smoother(ui.clamp01((now - at(b + 6.6)) / 0.7))
@@ -221,9 +235,10 @@ impl bloodshot.Painter for Film {
             else if beat < B_TERMINAL.to_f32() {
                 place(film, mut v, mut stage, Place { from: B_BROWSER, to: B_TERMINAL, x: 34.0, name: "Browser", size: 66.0, one: "WebAssembly, with an", two: "API like noVNC's" }, now)
             }
-            else if beat < B_RUST.to_f32() {
-                place(film, mut v, mut stage, Place { from: B_TERMINAL, to: B_RUST, x: 676.0, name: "Terminal", size: 62.0, one: "bvnc draws the", two: "desktop in kitty" }, now)
+            else if beat < B_SERVER.to_f32() {
+                place(film, mut v, mut stage, Place { from: B_TERMINAL, to: B_SERVER, x: 676.0, name: "Terminal", size: 62.0, one: "bvnc draws the", two: "desktop in kitty" }, now)
             }
+            else if beat < B_RUST.to_f32() { server(film, mut v, mut stage, now) }
             else if beat < B_BLOOD.to_f32() { code(film, mut v, mut stage, B_RUST, B_BLOOD, "Rust", "Connection handles the TCP socket", now) }
             else if beat < B_NUMBERS.to_f32() { code(film, mut v, mut stage, B_BLOOD, B_NUMBERS, "Blood", "You provide the socket and the framebuffer", now) }
             else if beat < B_END.to_f32() { numbers(film, mut v, mut stage, now) }
@@ -261,19 +276,20 @@ priv fn sound() -> audio.Buffer {
     let foley = audio.Rack.hardware_foley()
     // Bars of four beats. The pulse starts with the browser and stops under the last words.
     sc.pluck(glass, 1u32, 2u32, "1...5...3...5...", "5...4...5...4...", 5)
-    sc.drums(kit, .Kick, 3u32, 19u32, "x.....x.x.......", "8.....5.8.......")
-    sc.drums(kit, .ClosedHat, 3u32, 19u32, "..x...x...x...xx", "..4...5...4...53")
-    sc.drums(kit, .Clap, 5u32, 19u32, "....x.......x...", "....5.......6...")
-    sc.bass(sub, 3u32, 19u32, "1~~.1.5.6~~.4.5.", "7~~.5.6.7~~.6.6.", 2, 12.0)
+    sc.drums(kit, .Kick, 3u32, 23u32, "x.....x.x.......", "8.....5.8.......")
+    sc.drums(kit, .ClosedHat, 3u32, 23u32, "..x...x...x...xx", "..4...5...4...53")
+    sc.drums(kit, .Clap, 5u32, 23u32, "....x.......x...", "....5.......6...")
+    sc.bass(sub, 3u32, 23u32, "1~~.1.5.6~~.4.5.", "7~~.5.6.7~~.6.6.", 2, 12.0)
     sc.pluck(glass, 3u32, 10u32, "1.3.5...6.5.3...", "6.5.6...6.5.5...", 5)
-    sc.pluck(glass, 11u32, 14u32, "1...5...6...5...", "6...5...6...5...", 5)
-    sc.pluck(glass, 15u32, 18u32, "5.6.8...6.5.3.5.", "6.5.7...6.5.5.5.", 5)
-    sc.pluck(glass, 19u32, 19u32, "1.3.5.8.6.5.3.5.", "6.5.6.7.6.5.5.5.", 5)
-    sc.pluck(glass, 20u32, 20u32, "1...5...8.......", "6...5...6.......", 5)
+    sc.pluck(glass, 11u32, 14u32, "1.5.3...6.3.5...", "6.5.5...6.5.5...", 5)
+    sc.pluck(glass, 15u32, 18u32, "1...5...6...5...", "6...5...6...5...", 5)
+    sc.pluck(glass, 19u32, 22u32, "5.6.8...6.5.3.5.", "6.5.7...6.5.5.5.", 5)
+    sc.pluck(glass, 23u32, 23u32, "1.3.5.8.6.5.3.5.", "6.5.6.7.6.5.5.5.", 5)
+    sc.pluck(glass, 24u32, 24u32, "1...5...8.......", "6...5...6.......", 5)
     // Each shot lands softly.
-    let marks: [u64; 7] = [B_TITLE, B_BROWSER, B_TERMINAL, B_RUST, B_BLOOD, B_NUMBERS, B_END]
-    for i in 0..7 {
-        let big = i == 0 || i == 6
+    let marks: [u64; 8] = [B_TITLE, B_BROWSER, B_TERMINAL, B_SERVER, B_RUST, B_BLOOD, B_NUMBERS, B_END]
+    for i in 0..8 {
+        let big = i == 0 || i == 7
         sc.boom(audio.BoomSpec { at_ns: g.beat_ns(marks[i]), midi: 29.0, vel: if big { 0.8 } else { 0.45 }, decay_ms: if big { 900.0 } else { 380.0 } })
         if i > 0 { sc.swell(audio.SwellCue { end_ns: g.beat_ns(marks[i]), len_ns: 420_000_000u64, gain_db: -21.0, breath: 0.9 }) }
     }
@@ -291,6 +307,11 @@ priv fn sound() -> audio.Buffer {
     for i in 0..17 { sc.cue_ns(foley, .FoleyTick, ns(k + 5.0 + i.to_f32() / 6.0), -10.0, (i % 4).to_f32(), -0.25) }
     hop(mut sc, k + 7.7)
     say(mut sc, "hello from kitty", k + 7.7)
+    let s = B_SERVER.to_f32()
+    // The second window slides over; the click brings the first one back; twelve keys.
+    sc.cue_ns(foley, .FoleyThock, ns(s + 4.4), -7.0, -3.0, -0.25)
+    sc.cue_ns(foley, .FoleySwitch, ns(s + 7.2), -4.0, 0.0, 0.25)
+    for i in 0..12 { sc.cue_ns(foley, .FoleyTick, ns(s + 8.5 + i.to_f32() * 0.2), -9.0, (i % 4).to_f32(), 0.25) }
     for i in 0..3 {
         let row = B_NUMBERS.to_f32() + 2.0 + i.to_f32() * 4.0
         hop(mut sc, row)
@@ -304,12 +325,12 @@ priv fn sound() -> audio.Buffer {
 priv fn build_scene(path: str, shots: bloodshot.VideoPlate) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
     let g = clock()
     let seq = bloodshot.Seq.new()
-    let marks: [u64; 7] = [B_TITLE, B_BROWSER, B_TERMINAL, B_RUST, B_BLOOD, B_NUMBERS, B_END]
-    let names: [str; 7] = ["Title", "Browser", "Terminal", "Rust", "Blood", "Numbers", "End"]
+    let marks: [u64; 8] = [B_TITLE, B_BROWSER, B_TERMINAL, B_SERVER, B_RUST, B_BLOOD, B_NUMBERS, B_END]
+    let names: [str; 8] = ["Title", "Browser", "Terminal", "Server", "Rust", "Blood", "Numbers", "End"]
     let cuts: Vec<u64> = []
     // Each shot comes in for half a second and rushes out for a quarter.
     let whips: Vec<bloodshot.Span> = []
-    for i in 0..7 {
+    for i in 0..8 {
         seq.seek(g.beat_ns(marks[i]))
         let _ = seq.beat(names[i])
         if i > 0 {
