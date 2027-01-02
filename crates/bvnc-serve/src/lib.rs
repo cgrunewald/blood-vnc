@@ -13,9 +13,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod cli;
+#[cfg(target_os = "linux")]
+pub mod desktops;
+#[cfg(target_os = "linux")]
+mod hypr;
+#[cfg(target_os = "linux")]
+mod keymap;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -97,19 +106,25 @@ trait Desk {
 /// The windows that can be shown.
 pub fn list() -> Result<Vec<Window>> {
     #[cfg(target_os = "linux")]
-    return x11::list();
+    return if on_wayland() { wayland::list() } else { x11::list() };
     #[cfg(target_os = "macos")]
     return mac::list();
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Err("not on this system yet".into())
 }
 
-fn open(what: &What, view_only: bool, rate: u32) -> Result<Box<dyn Desk>> {
-    let _ = (view_only, rate);
+/// Whether the environment names a Wayland desktop. Its X11 display has only the windows of old programs.
+#[cfg(target_os = "linux")]
+fn on_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+fn open(o: &Options) -> Result<Box<dyn Desk>> {
+    let what = &o.what;
     #[cfg(target_os = "linux")]
-    return Ok(Box::new(x11::X11::open(what)?));
+    return if on_wayland() { Ok(Box::new(wayland::Wayland::open(what, o.output.as_deref())?)) } else { Ok(Box::new(x11::X11::open(what)?)) };
     #[cfg(target_os = "macos")]
-    return Ok(Box::new(mac::Mac::open(what, view_only, rate)?));
+    return Ok(Box::new(mac::Mac::open(what, o.view_only, o.rate.max(1))?));
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = what;
@@ -120,6 +135,8 @@ fn open(what: &What, view_only: bool, rate: u32) -> Result<Box<dyn Desk>> {
 #[derive(Clone)]
 pub struct Options {
     pub what: What,
+    /// The display to show, of a Wayland desktop with several.
+    pub output: Option<String>,
     pub password: Option<String>,
     /// Clients only look.
     pub view_only: bool,
@@ -142,10 +159,40 @@ pub fn serve(listener: TcpListener, o: Options) -> Result<()> {
     if o.password.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err("without a password, listen on 127.0.0.1 only".into());
     }
-    let mut desk = open(&o.what, o.view_only, o.rate.max(1))?;
+    show(&o, |stage, tell, name| {
+        let (o, name) = (o.clone(), name.to_owned());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (stage, tell, o, name) = (stage.clone(), tell.clone(), o.clone(), name.clone());
+                std::thread::spawn(move || guest(stream, &stage, &tell, &name, &o));
+            }
+        });
+    })
+}
+
+/// Serves one client that is connected already, until it goes. `ready` is called when there is a picture. A socket of
+/// another kind will do as well: a pair that only two programs have needs no port and no password.
+pub fn attend(stream: TcpStream, o: Options, ready: impl FnOnce()) -> Result<()> {
+    let left = Arc::new(Mutex::new(false));
+    let went = left.clone();
+    let r = show(&o, |stage, tell, name| {
+        ready();
+        let (o, name) = (o.clone(), name.to_owned());
+        std::thread::spawn(move || {
+            _ = guest(stream, &stage, &tell, &name, &o);
+            *went.lock().unwrap() = true;
+            stage.over.lock().unwrap().get_or_insert("the client left".into());
+        });
+    });
+    if *left.lock().unwrap() { Ok(()) } else { r }
+}
+
+/// Shows it to those whom `door` lets in, once there is a picture.
+fn show(o: &Options, door: impl FnOnce(Arc<Stage>, Sender<Request>, &str)) -> Result<()> {
+    let mut desk = open(o)?;
     let stage = Arc::new(Stage::default());
     // A window that has just come up may not be ready.
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(12);
     let first = loop {
         if let Some(p) = desk.look()? {
             break p;
@@ -153,27 +200,24 @@ pub fn serve(listener: TcpListener, o: Options) -> Result<()> {
         if Instant::now() > end {
             return Err("there is no picture of it".into());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     };
     *stage.picture.lock().unwrap() = (1, Arc::new(first));
     let (tell, told) = channel();
-    let name = match &o.what {
-        What::Display => "Display".to_owned(),
-        What::Window(n) | What::App(n) => n.clone(),
-    };
-    let (shared, pace) = (stage.clone(), Duration::from_secs(1) / o.rate.max(1));
-    let (password, view_only) = (o.password.clone(), o.view_only);
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (stage, tell, name, password) = (shared.clone(), tell.clone(), name.clone(), password.clone());
-            std::thread::spawn(move || _ = guest(stream, &stage, &tell, &name, password.as_deref(), view_only, pace));
-        }
+    door(stage.clone(), tell, match &o.what {
+        What::Display => "Display",
+        What::Window(n) | What::App(n) => n,
     });
+    let pace = pace(o);
     let e = run(desk.as_mut(), &stage, &told, pace).unwrap_err();
-    *stage.over.lock().unwrap() = Some(e.to_string());
+    stage.over.lock().unwrap().get_or_insert(e.to_string());
     // The clients' threads see it and hang up.
     std::thread::sleep(pace * 3);
     Err(e)
+}
+
+fn pace(o: &Options) -> Duration {
+    Duration::from_secs(1) / o.rate.max(1)
 }
 
 /// The desk's thread: looks while someone is there, and does what they do as it comes.
@@ -187,6 +231,9 @@ fn run(desk: &mut dyn Desk, stage: &Stage, told: &Receiver<Request>, pace: Durat
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(e) => return Err(e.into()),
+        }
+        if let Some(why) = stage.over.lock().unwrap().clone() {
+            return Err(why.into());
         }
         let watched = stage.guests.load(Ordering::Relaxed) > 0;
         desk.watched(watched);
@@ -210,7 +257,8 @@ impl Drop for Seat<'_> {
     }
 }
 
-fn guest(stream: TcpStream, stage: &Stage, tell: &Sender<Request>, name: &str, password: Option<&str>, view_only: bool, pace: Duration) -> std::io::Result<()> {
+fn guest(stream: TcpStream, stage: &Stage, tell: &Sender<Request>, name: &str, o: &Options) -> std::io::Result<()> {
+    let (password, view_only, pace) = (o.password.as_deref(), o.view_only, pace(o));
     // One that stops reading doesn't keep its thread for ever.
     stream.set_write_timeout(Some(Duration::from_secs(20)))?;
     let (mut shown, mut picture) = stage.picture.lock().unwrap().clone();

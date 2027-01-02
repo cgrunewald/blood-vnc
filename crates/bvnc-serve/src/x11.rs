@@ -61,7 +61,7 @@ fn text(c: &RustConnection, w: u32, property: u32) -> Option<String> {
 /// The second of the two names in WM_CLASS is the app's.
 fn class(c: &RustConnection, w: u32) -> Option<String> {
     let t = text(c, w, AtomEnum::WM_CLASS.into())?;
-    t.split('\0').filter(|p| !p.is_empty()).next_back().map(str::to_owned)
+    t.split('\0').rfind(|p| !p.is_empty()).map(str::to_owned)
 }
 
 fn connect() -> Result<(RustConnection, u32, Atoms)> {

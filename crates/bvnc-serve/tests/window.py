@@ -1,5 +1,6 @@
 """A window to look at: window.py NAME TITLE COLOUR X Y W H LOG. A text field above a coloured area; what happens goes to LOG.
 The right button copies a text and opens a menu that is a window of its own. SIGUSR1 makes it copy something as well."""
+import os
 import signal
 import sys
 import gi
@@ -41,6 +42,7 @@ box.pack_start(area, True, True, 0)
 win.add(box)
 win.connect("destroy", Gtk.main_quit)
 win.set_default_size(w, h)
+win.set_decorated("WAYLAND_DISPLAY" not in os.environ)  # there, places are counted from the window's own corner
 win.show_all()
 win.move(x, y)
 field.grab_focus()

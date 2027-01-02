@@ -125,6 +125,14 @@ bvnc-serve --display                           # everything, the default
 bvnc-serve --window Notes --app Safari         # two at once, on ports 5900 and 5901
 ```
 
+On Linux it also finds desktops by itself, so it can be started over SSH or by a daemon:
+
+```sh
+bvnc-serve --desktops                          # the desktops that run here
+bvnc-serve --on wayland-1                      # one of them
+bvnc-serve --inetd                             # serve the one client on the standard input, without a port
+```
+
 It listens on `127.0.0.1:5900`. `BVNC_PASSWORD` or `--password-file` sets a password, which it insists on for any other address. `--view-only` lets clients only look.
 
 With `--window` and `--app`:
@@ -137,9 +145,10 @@ With `--window` and `--app`:
 | System | Needs |
 |---|---|
 | macOS 14+ | Screen Recording and Accessibility in System Settings > Privacy & Security. Once a month macOS asks again, on its screen. One copy can run at a time. |
-| Linux | X11 with Composite and XTEST. On Wayland it only sees windows of X11 programs. |
+| Linux, X11 | Composite and XTEST, which X servers have. |
+| Linux, Wayland | Hyprland, sway and others made with wlroots. Single windows and apps: Hyprland only. GNOME and KDE don't let it in. |
 
-Its tests run on an X server of their own; on a Mac they use the screen, so only with `BVNC_TEST_SCREEN=1`.
+Its tests run on an X server and a sway of their own; on a Mac they use the screen, so only with `BVNC_TEST_SCREEN=1`.
 
 ## Limitations
 

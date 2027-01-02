@@ -500,7 +500,8 @@ pub struct Guest {
 impl Guest {
     /// `pace` is how long [`Guest::wait`] waits for the client at most, and so how often the screen can change.
     pub fn new(stream: TcpStream, server: Server, pace: std::time::Duration) -> io::Result<Guest> {
-        stream.set_nodelay(true)?;
+        // Only TCP has it, and a socket pair may be behind this as well.
+        _ = stream.set_nodelay(true);
         stream.set_read_timeout(Some(pace))?;
         Ok(Guest { server, stream, buffer: vec![0; 65536] })
     }

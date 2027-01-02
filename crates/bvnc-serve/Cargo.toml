@@ -9,6 +9,13 @@ license = "MIT"
 blood-vnc = { path = "../blood-vnc" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process"] }
+serde_json = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-hyprland = { version = "1", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["composite", "xfixes", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
